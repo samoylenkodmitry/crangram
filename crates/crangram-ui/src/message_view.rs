@@ -613,6 +613,12 @@ pub(crate) fn MessagePane(
 
     let selected_msg = rememberMutableStateOf(|| None::<MessageSelection>);
     let selected_ids = rememberMutableStateOf(SelectedIds::default);
+    let deletion = vm
+        .get()
+        .deletion_scopes()
+        .collectAsStateWithLifecycle()
+        .get()
+        .for_chat(chat_id);
     let selection = currentSelection(
         selected_msg,
         selected_ids,
@@ -1917,12 +1923,14 @@ pub(crate) fn MessagePane(
                         .filter_map(|m| m.forward_id(chat_id))
                         .collect();
                     let can_forward = !forward_ids.is_empty();
-                    let delete_ids: Vec<i64> = msgs_col
-                        .iter()
-                        .filter(|m| active_selection.contains(&m.id) && (can_post || m.outgoing))
-                        .map(|m| m.id)
-                        .collect();
-                    let can_delete = !delete_ids.is_empty();
+                    let review = crate::message_removal::Removal::prepare(
+                        chat_id,
+                        vm,
+                        deletion,
+                        msgs_col.iter().filter(|m| active_selection.contains(&m.id)),
+                    )
+                    .filter(|review| review.ids.len() == selected_count);
+                    let can_delete = review.is_some();
                     SelectionActionBar(
                         SelectionBarProps {
                             selected_count,
@@ -1941,8 +1949,7 @@ pub(crate) fn MessagePane(
                                 selected_ids.set(SelectedIds::default());
                             }),
                             on_delete: Callback::new(move || {
-                                vm.get().on_delete_messages(chat_id, delete_ids.clone());
-                                selected_ids.set(SelectedIds::default());
+                                selected_msg.set(review.clone().map(MessageSelection::Delete));
                             }),
                             on_cancel: Callback::new(move || {
                                 selected_ids.set(SelectedIds::default());
@@ -2018,10 +2025,20 @@ pub(crate) fn MessagePane(
         crate::forward_dialog::ForwardDialog(chat_id, ids, services, palette, move || {
             selected_msg.set(None);
         });
+    } else if let Some(MessageSelection::Delete(review)) = selection {
+        crate::message_removal::RemovalDialog(
+            review,
+            deletion,
+            selected_msg,
+            selected_ids,
+            palette,
+            vm,
+        );
     } else if let Some(msg) = action_message {
         MessageActionsDialog(
             MessageActionsContext {
                 chat_id,
+                deletion,
                 msg,
                 is_secret,
                 can_post,
@@ -3783,6 +3800,7 @@ fn MessageItemRowContent(
 #[derive(Clone, PartialEq)]
 pub(crate) struct MessageActionsContext {
     pub(crate) chat_id: ChatId,
+    pub(crate) deletion: crangram_client::MessageDeletionRights,
     pub(crate) msg: ChatMessage,
     pub(crate) is_secret: bool,
     pub(crate) can_post: bool,
@@ -3803,6 +3821,7 @@ pub(crate) fn MessageActionsDialog(
     let is_secret = ctx.is_secret;
     let can_post = ctx.can_post;
     let can_pin = ctx.can_pin;
+    let deletion = ctx.deletion;
     let selected_msg = ctx.selected_msg;
     let selected_ids = ctx.selected_ids;
     let read_by = ctx
@@ -3984,7 +4003,12 @@ pub(crate) fn MessageActionsDialog(
                             ActionPreview(Rc::clone(&preview), palette);
                             let pr_inner = pr.clone();
                             let source = Rc::clone(&preview);
-                            let show_delete = can_post || outgoing;
+                            let removal = crate::message_removal::Removal::prepare(
+                                chat_id,
+                                vm,
+                                deletion,
+                                std::iter::once(preview.as_ref()),
+                            );
                             let show_pin = !is_secret
                                 && can_pin
                                 && msg_id > 0
@@ -4376,15 +4400,17 @@ pub(crate) fn MessageActionsDialog(
                                             },
                                         );
                                     }
-                                    if show_delete {
+                                    if let Some(review) = &removal {
+                                        let review = review.clone();
                                         GlassHairline(palette, 10.0, 10.0);
                                         ActionChip(
                                             IconKind::Trash,
                                             "Delete",
                                             palette.danger_red,
                                             move || {
-                                                vm.get().on_delete_message(chat_id, msg_id);
-                                                selected_msg.set(None);
+                                                selected_msg.set(Some(MessageSelection::Delete(
+                                                    review.clone(),
+                                                )));
                                             },
                                         );
                                     }

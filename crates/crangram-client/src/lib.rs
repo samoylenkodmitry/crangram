@@ -322,7 +322,7 @@ pub use global_search::{
 mod history_cleanup;
 pub use history_cleanup::{
     AUTO_DELETE_PRESETS, DefaultHistoryTtlState, HistoryCleanupCapabilities, HistoryDeleteAudience,
-    HistoryDeleteRequest, HistoryDeleteScope, format_auto_delete_ttl,
+    HistoryDeleteRequest, HistoryDeleteScope, MessageDeletionRights, format_auto_delete_ttl,
 };
 mod group_ephemeral;
 pub mod group_moderation;

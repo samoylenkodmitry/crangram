@@ -2728,10 +2728,28 @@ impl TelegramClient {
                 transfers::enqueue_replace_message_media(self, *draft);
             }
             ClientCommand::DeleteMessage { chat, message_id } => {
-                messaging::handle_delete_message(self, chat, message_id);
+                messaging::handle_delete_messages(
+                    self,
+                    chat,
+                    vec![message_id],
+                    crate::HistoryDeleteAudience::Everyone,
+                );
             }
             ClientCommand::DeleteMessages { chat, message_ids } => {
-                messaging::handle_delete_messages(self, chat, message_ids);
+                messaging::handle_delete_messages(
+                    self,
+                    chat,
+                    message_ids,
+                    crate::HistoryDeleteAudience::Everyone,
+                );
+            }
+            ClientCommand::DeleteMessagesForMe { chat, message_ids } => {
+                messaging::handle_delete_messages(
+                    self,
+                    chat,
+                    message_ids,
+                    crate::HistoryDeleteAudience::SelfOnly,
+                );
             }
             ClientCommand::RefreshFactCheck { chat, message_id } => {
                 fact_check::handle_refresh_fact_check(self, chat, message_id);
@@ -5894,7 +5912,7 @@ impl TelegramClient {
                 self.mark_dirty_slices(DirtySlices::BANNER.union(DirtySlices::MESSAGES));
             }
             PendingRpc::DeleteMessages { chat, message_ids } => {
-                messaging::remove_cloud_messages(self, chat, &message_ids);
+                messaging::on_deleted_messages(self, chat, &message_ids, body);
             }
             PendingRpc::SendReaction {
                 chat,

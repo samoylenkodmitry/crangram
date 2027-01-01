@@ -3041,7 +3041,14 @@ pub enum ClientCommand {
         /// Message ID.
         message_id: i64,
     },
-    /// Deletes multiple messages in a single request where supported.
+    /// Removes only this account's copies of the selected messages.
+    DeleteMessagesForMe {
+        /// Target chat.
+        chat: ChatId,
+        /// Message IDs from this conversation.
+        message_ids: Vec<i64>,
+    },
+    /// Deletes multiple messages for everyone where supported.
     DeleteMessages {
         /// Target chat.
         chat: ChatId,

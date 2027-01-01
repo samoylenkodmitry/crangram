@@ -452,52 +452,131 @@ pub(crate) fn handle_edit_message(
     }
 }
 
-pub(crate) fn handle_delete_message(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
-    handle_delete_messages(c, chat, vec![message_id]);
+fn deletion_failed(c: &mut TelegramClient, reason: &str) {
+    c.status_banner = Some(reason.into());
+    c.mark_dirty_slices(DirtySlices::BANNER);
+}
+
+pub(crate) fn on_deleted_messages(c: &mut TelegramClient, chat: ChatId, ids: &[i64], body: &[u8]) {
+    if let ChatId::Secret(cid) = chat {
+        if enums::messages::SentEncryptedMessage::from_bytes(body).is_ok() {
+            super::history_cleanup::prune_secret_local(
+                c,
+                cid,
+                crate::HistoryDeleteScope::All,
+                Some(ids),
+            );
+            c.mark_dirty();
+        } else {
+            deletion_failed(c, "Telegram did not confirm the deletion request.");
+        }
+        return;
+    }
+    let Ok(affected) = types::messages::AffectedMessages::from_bytes(body) else {
+        deletion_failed(
+            c,
+            "Telegram did not confirm deletion. Refresh the conversation.",
+        );
+        return;
+    };
+    if let ChatId::Channel(channel_id) = chat {
+        sync::record_channel_pts(c, channel_id, affected.pts);
+    } else {
+        c.sync.apply_pts(affected.pts);
+    }
+    remove_cloud_messages(c, chat, ids);
+}
+
+fn deletion_allowed(
+    c: &TelegramClient,
+    chat: ChatId,
+    ids: &[i64],
+    audience: crate::HistoryDeleteAudience,
+) -> bool {
+    let rows = match chat {
+        ChatId::Secret(id) => c.secret_messages.get(&id),
+        _ => c.messages.get(&chat.stable_key()),
+    };
+    let rights = c.message_deletion_rights(chat);
+    ids.iter().all(|&id| {
+        rows.and_then(|list| list.iter().find(|row| row.id == id))
+            .or_else(|| super::discussion::find_message(c, chat, id))
+            .is_some_and(|row| rights.permits(chat, audience, row))
+    })
+}
+
+fn send_secret_deletion(c: &mut TelegramClient, chat_id: i32, message_ids: Vec<i64>) -> bool {
+    let Some(chat) = c.secret_chats.iter_mut().find(|s| s.id().0 == chat_id) else {
+        return false;
+    };
+    let mut entropy = [0u8; 64];
+    if fill_random(&mut entropy).is_err() {
+        return false;
+    }
+    let random_id = random_i64();
+    // The service consumes its IDs. Keep the same snapshot for the acknowledgement.
+    let action = DecryptedMessageAction::DeleteMessages(DecryptedMessageActionDeleteMessages {
+        random_ids: message_ids.clone(),
+    });
+    let Ok(data) = chat.encrypt_action(action, random_id, &entropy, unix_time_secs() as i32) else {
+        return false;
+    };
+    let access_hash = chat.access_hash();
+    if let Err(err) = save_secrets_for_session(&c.session, &c.secret_chats) {
+        log::warn!("failed to save secret chats after delete: {err}");
+    }
+    secret::send_service_tracked(
+        c,
+        chat_id,
+        access_hash,
+        random_id,
+        data,
+        PendingRpc::DeleteMessages {
+            chat: ChatId::Secret(chat_id),
+            message_ids,
+        },
+    );
+    true
 }
 
 pub(crate) fn handle_delete_messages(
     c: &mut TelegramClient,
     chat: ChatId,
     mut message_ids: Vec<i64>,
+    audience: crate::HistoryDeleteAudience,
 ) {
     message_ids.sort_unstable();
     message_ids.dedup();
     if message_ids.is_empty() {
         return;
     }
+    let revoke = audience == crate::HistoryDeleteAudience::Everyone;
+    if !deletion_allowed(c, chat, &message_ids, audience) {
+        deletion_failed(
+            c,
+            "Messages or permissions changed. Review the selection again.",
+        );
+        return;
+    }
+    if (!chat.is_secret() || revoke) && !c.link.is_ready() {
+        deletion_failed(c, "Reconnect before deleting messages.");
+        return;
+    }
     if let ChatId::Secret(secret_id) = chat {
-        if let Some(list) = c.secret_messages.get_mut(&secret_id) {
-            list.retain(|msg| !message_ids.contains(&msg.id));
-            if list.is_empty() {
-                c.secret_messages.remove(&secret_id);
-            }
+        if !revoke {
+            super::history_cleanup::prune_secret_local(
+                c,
+                secret_id,
+                crate::HistoryDeleteScope::All,
+                Some(&message_ids),
+            );
+            c.mark_dirty();
+        } else if !send_secret_deletion(c, secret_id, message_ids) {
+            deletion_failed(
+                c,
+                "Could not send the deletion request. The messages remain on this device.",
+            );
         }
-        for &id in &message_ids {
-            c.secret_expiry_ms.remove(&(secret_id, id));
-            crate::storage::remove_media(&format!("sec_{secret_id}_{id}"));
-        }
-        if let Some(sc) = c.secret_chats.iter_mut().find(|s| s.id().0 == secret_id) {
-            let mut entropy = [0u8; 64];
-            if fill_random(&mut entropy).is_ok() {
-                let act_id = random_i64();
-                let action =
-                    DecryptedMessageAction::DeleteMessages(DecryptedMessageActionDeleteMessages {
-                        random_ids: message_ids,
-                    });
-                let now_secs = unix_time_secs() as i32;
-                if let Ok(data) = sc.encrypt_action(action, act_id, &entropy, now_secs) {
-                    let access_hash = sc.access_hash();
-                    secret::send_encrypted_service(c, secret_id, access_hash, act_id, data);
-                    if let Err(err) = save_secrets_for_session(&c.session, &c.secret_chats) {
-                        log::warn!("failed to save secret chats after delete: {err}");
-                    }
-                }
-            }
-        }
-        secret::persist_secret_messages(c, secret_id);
-        secret::seed_secret_dialogs(c);
-        c.mark_dirty();
         return;
     }
     let tl_ids: Vec<i32> = message_ids
@@ -505,13 +584,9 @@ pub(crate) fn handle_delete_messages(
         .copied()
         .filter_map(|id| i32::try_from(id).ok().filter(|&n| n > 0))
         .collect();
-    if tl_ids.is_empty() {
-        remove_cloud_messages(c, chat, &message_ids);
-        return;
-    }
     match chat {
         ChatId::Channel(id) => {
-            if let Some(rec) = c.chats.get(&id) {
+            if let Some(rec) = c.chats.get(&id).filter(|rec| rec.access_hash != 0) {
                 let req = functions::channels::DeleteMessages {
                     channel: enums::InputChannel::InputChannel(types::InputChannel {
                         channel_id: id,
@@ -520,13 +595,12 @@ pub(crate) fn handle_delete_messages(
                     id: tl_ids,
                 };
                 c.send_rpc_tracked(&req, PendingRpc::DeleteMessages { chat, message_ids });
+            } else {
+                deletion_failed(c, crate::updates::CHANNEL_UNAVAILABLE);
             }
         }
         ChatId::User(_) | ChatId::Group(_) => {
-            let req = functions::messages::DeleteMessages {
-                revoke: true,
-                id: tl_ids,
-            };
+            let req = functions::messages::DeleteMessages { revoke, id: tl_ids };
             c.send_rpc_tracked(&req, PendingRpc::DeleteMessages { chat, message_ids });
         }
         ChatId::Secret(_) => {}

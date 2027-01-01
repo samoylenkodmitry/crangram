@@ -152,17 +152,14 @@ pub(crate) fn send_flush_secret_history_tracked(
     let Ok(data) = chat.encrypt_flush_history(random_id, &entropy, now_secs) else {
         return false;
     };
-    let req = functions::messages::SendEncryptedService {
-        peer: types::InputEncryptedChat {
-            chat_id,
-            access_hash: chat.access_hash(),
-        },
+    let access_hash = chat.access_hash();
+    save_chats_logged(&c.secret_chats);
+    send_service_tracked(
+        c,
+        chat_id,
+        access_hash,
         random_id,
         data,
-    };
-    save_chats_logged(&c.secret_chats);
-    c.send_rpc_tracked(
-        &req,
         PendingRpc::FlushSecretHistory {
             chat_id,
             snapshot_ids,
@@ -1007,6 +1004,24 @@ pub(crate) fn send_encrypted_service(
     random_id: i64,
     data: Vec<u8>,
 ) {
+    send_service_tracked(
+        c,
+        chat_id,
+        access_hash,
+        random_id,
+        data,
+        PendingRpc::SendEncryptedService,
+    );
+}
+
+pub(super) fn send_service_tracked(
+    c: &mut TelegramClient,
+    chat_id: i32,
+    access_hash: i64,
+    random_id: i64,
+    data: Vec<u8>,
+    pending: PendingRpc,
+) {
     let req = functions::messages::SendEncryptedService {
         peer: types::InputEncryptedChat {
             chat_id,
@@ -1015,7 +1030,7 @@ pub(crate) fn send_encrypted_service(
         random_id,
         data,
     };
-    c.send_rpc_tracked(&req, PendingRpc::SendEncryptedService);
+    c.send_rpc_tracked(&req, pending);
 }
 
 fn push_secret_service_notice(c: &mut TelegramClient, chat_id: i32, text: String, date: i32) {

@@ -31,6 +31,37 @@ pub enum HistoryDeleteAudience {
     Everyone,
 }
 
+/// Audiences that Telegram supports for individual messages in this conversation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MessageDeletionRights {
+    /// The account can remove just its copy.
+    pub for_me: bool,
+    /// The account can revoke incoming as well as outgoing messages.
+    pub for_everyone: bool,
+    /// The account can revoke messages it authored.
+    pub own_messages: bool,
+}
+
+impl MessageDeletionRights {
+    /// Recheck each row. A batch must have a single audience and no pending cloud sends.
+    pub fn permits(
+        self,
+        chat: ChatId,
+        audience: HistoryDeleteAudience,
+        row: &crate::ChatMessage,
+    ) -> bool {
+        if !chat.is_secret() && !i32::try_from(row.id).is_ok_and(|id| id > 0) {
+            return false;
+        }
+        match audience {
+            HistoryDeleteAudience::SelfOnly => self.for_me,
+            HistoryDeleteAudience::Everyone => {
+                self.for_everyone || (self.own_messages && row.outgoing)
+            }
+        }
+    }
+}
+
 /// Request to clear chat history with optional UTC date bounds and audience selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HistoryDeleteRequest {

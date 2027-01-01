@@ -199,10 +199,16 @@ fn multi_select_forwards_and_deletes_multiple_messages() {
     robot.wait_for_motion();
     assert!(robot.find_by_tag("selection-delete").click());
     robot.wait_for_motion();
+    assert!(!commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::DeleteMessages { .. } | ClientCommand::DeleteMessagesForMe { .. }
+    )));
+    assert!(robot.find_by_tag("delete-for-me").click());
+    robot.wait_for_motion();
 
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,
-        ClientCommand::DeleteMessages {
+        ClientCommand::DeleteMessagesForMe {
             chat,
             message_ids,
         } if *chat == CHAT && message_ids == &[101, 102]

@@ -1281,9 +1281,8 @@ impl ChatViewModel {
             .dispatch(target.send(options, file_name, mime_type, bytes));
     }
 
-    pub(crate) fn on_delete_message(&self, chat: ChatId, message_id: i64) {
-        self.telegram
-            .dispatch(ClientCommand::DeleteMessage { chat, message_id });
+    pub(crate) fn deletion_scopes(&self) -> StateFlow<crate::data::DeletionScopes> {
+        self.telegram.deletion_scopes()
     }
 
     pub(crate) fn on_sponsored(
@@ -1321,14 +1320,53 @@ impl ChatViewModel {
             .dispatch(ClientCommand::StartMessageReport { chat, message_ids });
     }
 
-    pub(crate) fn on_delete_messages(&self, chat: ChatId, message_ids: Vec<i64>) {
-        match message_ids.as_slice() {
-            [] => {}
-            [single] => self.on_delete_message(chat, *single),
-            _ => self
-                .telegram
-                .dispatch(ClientCommand::DeleteMessages { chat, message_ids }),
+    pub(crate) fn on_delete_messages(
+        &self,
+        chat: ChatId,
+        account: Option<ChatId>,
+        message_ids: Vec<i64>,
+        audience: crangram_client::HistoryDeleteAudience,
+    ) {
+        use crangram_client::HistoryDeleteAudience;
+        if chat != self.chat || account != self.account_id() || message_ids.is_empty() {
+            return;
         }
+        let page = self.telegram.messages().value();
+        let discussion = self.telegram.discussion().value();
+        let rows: &[crangram_client::ChatMessage] = match self.discussion_target {
+            Some(target) => {
+                let Some(thread) = discussion
+                    .as_ref()
+                    .filter(|d| d.target == target && d.group_chat == Some(chat))
+                else {
+                    return;
+                };
+                thread.messages.as_ref()
+            }
+            None if page.source == Some(chat) => page.active_messages.as_ref(),
+            _ => return,
+        };
+        let rights = self.deletion_scopes().value().for_chat(chat);
+        if !message_ids.iter().all(|id| {
+            rows.iter()
+                .find(|row| row.id == *id)
+                .is_some_and(|row| rights.permits(chat, audience, row))
+        }) {
+            return;
+        }
+        let command = match audience {
+            HistoryDeleteAudience::SelfOnly => {
+                ClientCommand::DeleteMessagesForMe { chat, message_ids }
+            }
+            HistoryDeleteAudience::Everyone => match message_ids.as_slice() {
+                [single] => ClientCommand::DeleteMessage {
+                    chat,
+                    message_id: *single,
+                },
+                _ => ClientCommand::DeleteMessages { chat, message_ids },
+            },
+        };
+        self.telegram.dispatch(command);
     }
 
     pub(crate) fn on_refresh_fact_check(&self, chat: ChatId, message_id: i64) {

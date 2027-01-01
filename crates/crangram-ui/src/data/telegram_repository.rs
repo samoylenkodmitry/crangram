@@ -65,6 +65,51 @@ impl DialogsSlice {
     }
 }
 
+/// Permissions for the open timeline and the optional linked discussion.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DeletionScopes {
+    active: Option<(ChatId, crangram_client::MessageDeletionRights)>,
+    comments: Option<(ChatId, crangram_client::MessageDeletionRights)>,
+}
+
+impl DeletionScopes {
+    fn from_snapshot(snap: &AppSnapshot, client: Option<&TelegramClient>) -> Self {
+        let scope = |chat| {
+            let rights = client
+                .map(|client| client.message_deletion_rights(chat))
+                .unwrap_or_else(|| {
+                    let can_revoke = snap
+                        .chat_info
+                        .as_ref()
+                        .filter(|info| info.chat == chat)
+                        .is_some_and(|info| info.history_cleanup.can_revoke_for_everyone);
+                    crangram_client::MessageDeletionRights {
+                        for_me: !matches!(chat, ChatId::Channel(_)),
+                        for_everyone: can_revoke,
+                        own_messages: matches!(chat, ChatId::Group(_)),
+                    }
+                });
+            (chat, rights)
+        };
+        Self {
+            active: snap.active_chat.map(scope),
+            comments: snap
+                .discussion
+                .as_ref()
+                .and_then(|d| d.group_chat)
+                .map(scope),
+        }
+    }
+
+    pub(crate) fn for_chat(self, chat: ChatId) -> crangram_client::MessageDeletionRights {
+        self.active
+            .into_iter()
+            .chain(self.comments)
+            .find_map(|(peer, rights)| (peer == chat).then_some(rights))
+            .unwrap_or_default()
+    }
+}
+
 #[derive(Clone, PartialEq)]
 pub(crate) struct MessagesSlice {
     pub(crate) device_locations: crangram_client::client::DeviceLocations,
@@ -275,6 +320,7 @@ struct TelegramRepositoryInner {
     active_chat: MutableStateFlow<Option<ChatId>>,
     chat_peek: MutableStateFlow<Option<Arc<crangram_client::ChatPeekState>>>,
     discussion: MutableStateFlow<Option<Arc<Discussion>>>,
+    deletion_scopes: MutableStateFlow<DeletionScopes>,
     outbox: MutableStateFlow<Option<Arc<ScheduledOutbox>>>,
     poll_voters: MutableStateFlow<Option<crangram_client::PollVotersState>>,
     send_as: MutableStateFlow<Option<crangram_client::SendAsState>>,
@@ -373,6 +419,7 @@ impl TelegramRepository {
         let scheduled_send = client.snapshot_ref().scheduled_send;
         let can_send_when_online = client.snapshot_ref().can_send_when_online;
         let discussion = client.snapshot_ref().discussion.clone();
+        let deletion_scopes = DeletionScopes::from_snapshot(client.snapshot_ref(), Some(&client));
         let chat_info = client.snapshot_ref().chat_info.clone();
         let channel_boost = client.snapshot_ref().channel_boost.clone();
         let report_flow = client.snapshot_ref().report_flow.clone();
@@ -440,6 +487,7 @@ impl TelegramRepository {
                 active_chat: MutableStateFlow::new(active_chat),
                 chat_peek: MutableStateFlow::new(chat_peek),
                 discussion: MutableStateFlow::new(discussion),
+                deletion_scopes: MutableStateFlow::new(deletion_scopes),
                 outbox: MutableStateFlow::new(outbox),
                 poll_voters: MutableStateFlow::new(poll_voters),
                 send_as: MutableStateFlow::new(send_as),
@@ -532,6 +580,9 @@ impl TelegramRepository {
                 active_chat: MutableStateFlow::new(initial.active_chat),
                 chat_peek: MutableStateFlow::new(initial.chat_peek.clone().map(Arc::new)),
                 discussion: MutableStateFlow::new(initial.discussion.clone()),
+                deletion_scopes: MutableStateFlow::new(DeletionScopes::from_snapshot(
+                    &initial, None,
+                )),
                 outbox: MutableStateFlow::new(initial.outbox.clone()),
                 poll_voters: MutableStateFlow::new(initial.poll_voters.clone()),
                 send_as: MutableStateFlow::new(initial.send_as.clone()),
@@ -857,6 +908,17 @@ impl TelegramRepository {
                 .can_send_when_online
                 .set(snap.can_send_when_online);
         }
+        if dirty.intersects(
+            DirtySlices::MESSAGES
+                .union(DirtySlices::DISCUSSION)
+                .union(DirtySlices::ACTIVE_CHAT)
+                .union(DirtySlices::DIALOGS)
+                .union(DirtySlices::AUTH),
+        ) {
+            self.inner
+                .deletion_scopes
+                .set(DeletionScopes::from_snapshot(snap, client));
+        }
         if dirty.intersects(DirtySlices::DISCUSSION) {
             self.inner.discussion.set(snap.discussion.clone());
         }
@@ -1088,6 +1150,10 @@ impl TelegramRepository {
         self.inner.outbox.value().is_some()
             || self.inner.discussion.value().is_some()
             || self.inner.report_flow.value().is_some()
+    }
+
+    pub(crate) fn deletion_scopes(&self) -> StateFlow<DeletionScopes> {
+        self.inner.deletion_scopes.as_state_flow()
     }
 
     pub(crate) fn discussion(&self) -> StateFlow<Option<Arc<Discussion>>> {
