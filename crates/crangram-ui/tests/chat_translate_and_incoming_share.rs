@@ -213,6 +213,15 @@ fn incoming_share_content_opens_picker_filters_and_dispatches_to_chosen_chat() {
             .click()
     );
     robot.wait_for_motion();
+    robot.find_by_tag("incoming-share-review").assert_exists();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendSharedText { .. }))
+    );
+    assert!(robot.find_by_tag("incoming-share-send").click());
+    robot.wait_for_motion();
 
     assert!(!robot.find_by_tag("incoming-share-dialog").exists());
     assert!(commands.borrow().iter().any(|cmd| matches!(
@@ -234,8 +243,7 @@ fn incoming_share_content_opens_picker_filters_and_dispatches_to_chosen_chat() {
             .any(|cmd| matches!(cmd, ClientCommand::OpenChat(Some(chat)) if *chat == bob))
     );
 
-    // 2. Binary file share dispatches SendAttachment when a chat is picked, and Cancel dismisses
-    // without sending.
+    // Cancel dismisses the picker. A file needs a second tap to confirm.
     commands.borrow_mut().clear();
     publish_incoming_content(
         IncomingContent::from_bytes(vec![0x89, b'P', b'N', b'G', 1, 2, 3, 4])
@@ -271,6 +279,8 @@ fn incoming_share_content_opens_picker_filters_and_dispatches_to_chosen_chat() {
             .find_by_tag(&format!("incoming-share-target-{}", CHAT.stable_key()))
             .click()
     );
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("incoming-share-send").click());
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,
@@ -319,12 +329,14 @@ impl Content for DelayedContent {
     }
 
     fn open(&self) -> ContentFuture<'_, Result<ContentReaderRef, ContentError>> {
-        Box::pin(async { Err(ContentError::Unsupported("delayed test content")) })
-    }
-
-    fn read_all(&self) -> ContentFuture<'_, Result<Vec<u8>, ContentError>> {
-        Box::pin(GateFuture {
-            state: Rc::clone(&self.state),
+        Box::pin(async move {
+            let payload = GateFuture {
+                state: Rc::clone(&self.state),
+            }
+            .await?;
+            cranpose_services::BytesContent::new(self.metadata.clone(), payload)
+                .open()
+                .await
         })
     }
 }
@@ -351,7 +363,16 @@ impl ContentResolver for DelayedResolver {
 }
 
 #[test]
-fn delayed_incoming_uri_still_delivers_attachment_after_picker_dismissal() {
+fn a_delayed_share_keeps_its_recipient_and_separates_new_arrivals() {
+    delayed_share(false);
+}
+
+#[test]
+fn cancelling_a_delayed_share_prevents_dispatch_after_the_provider_responds() {
+    delayed_share(true);
+}
+
+fn delayed_share(cancel: bool) {
     let _guard = IncomingGuard::acquire();
 
     let gate = Rc::new(RefCell::new(GateState::default()));
@@ -387,8 +408,23 @@ fn delayed_incoming_uri_still_delivers_attachment_after_picker_dismissal() {
     );
     robot.wait_for_motion();
 
-    // The picker has left composition while the async URI read is still pending.
-    assert!(!robot.find_by_tag("incoming-share-dialog").exists());
+    assert!(robot.find_by_tag("incoming-share-send").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("incoming-share-progress").assert_exists();
+    publish_incoming_content(
+        IncomingContent::from_bytes(b"next".to_vec()).with_mime_type("text/plain"),
+    );
+    robot.wait_for_motion();
+    if cancel {
+        assert!(robot.find_by_tag("incoming-share-cancel").click());
+        robot.wait_for_motion();
+    }
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendSharedText { .. }))
+    );
     assert!(
         !commands
             .borrow()
@@ -396,7 +432,7 @@ fn delayed_incoming_uri_still_delivers_attachment_after_picker_dismissal() {
             .any(|cmd| matches!(cmd, ClientCommand::SendAttachment { .. }))
     );
 
-    // Resolving the delayed URI after dismissal still delivers the attachment to Bob.
+    // A late provider reply must obey Cancel and cannot approve a subsequent share.
     let waker = {
         let mut st = gate.borrow_mut();
         st.payload = Some(vec![0x89, b'P', b'N', b'G', 9, 8, 7, 6]);
@@ -406,6 +442,22 @@ fn delayed_incoming_uri_still_delivers_attachment_after_picker_dismissal() {
         w.wake();
     }
     robot.wait_for_motion();
+    robot.find_by_tag("incoming-share-dialog").assert_exists();
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendSharedText { .. }))
+    );
+    if cancel {
+        assert!(
+            !commands
+                .borrow()
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::SendAttachment { .. }))
+        );
+        return;
+    }
 
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,
@@ -421,4 +473,53 @@ fn delayed_incoming_uri_still_delivers_attachment_after_picker_dismissal() {
             && mime_type == "image/png"
             && bytes.as_slice() == [0x89, b'P', b'N', b'G', 9, 8, 7, 6]
     )));
+}
+
+#[test]
+fn retry_keeps_the_failed_item_without_duplicating_accepted_files() {
+    let _guard = IncomingGuard::acquire();
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(conversation(), move |cmd| sink.borrow_mut().push(cmd));
+    for (name, bytes) in [
+        ("first.txt", vec![1]),
+        ("empty.txt", vec![]),
+        ("last.txt", vec![2]),
+    ] {
+        publish_incoming_content(
+            IncomingContent::from_bytes(bytes)
+                .with_mime_type("text/plain")
+                .with_name(name),
+        );
+    }
+    robot.wait_for_motion();
+    let target = format!("incoming-share-target-{}", CHAT.stable_key());
+    assert!(robot.find_by_tag(&target).click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("incoming-share-change").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag(&target).click());
+    robot.wait_for_motion();
+    let files = || {
+        commands
+            .borrow()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                ClientCommand::SendAttachment { file_name, .. } => Some(file_name.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(files().is_empty());
+    for _ in 0..2 {
+        assert!(robot.find_by_tag("incoming-share-send").click());
+        robot.wait_for_motion();
+        robot.find_by_tag("incoming-share-error").assert_exists();
+        assert_eq!(files(), ["first.txt"]);
+    }
+    assert!(robot.find_by_tag("incoming-share-remove").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("incoming-share-send").click());
+    robot.wait_for_motion();
+    assert_eq!(files(), ["first.txt", "last.txt"]);
 }

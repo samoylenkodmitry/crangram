@@ -2819,7 +2819,7 @@ impl TelegramClient {
                 bytes,
                 caption,
             } => {
-                transfers::handle_send_attachment(
+                return transfers::handle_send_attachment(
                     self,
                     target,
                     transfers::UploadChoice::Local(options),

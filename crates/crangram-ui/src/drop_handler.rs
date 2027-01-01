@@ -17,7 +17,7 @@ use cranpose_coroflow::Handle;
 use crate::{
     icons::{IconKind, VectorIcon},
     theme::{CrangramPalette, text_style},
-    widgets::{FocusRef, mime_from_file_name},
+    widgets::FocusRef,
 };
 
 #[derive(Default)]
@@ -70,30 +70,9 @@ pub(crate) fn send_dropped_items(
     }
     scope.get().launch(async move {
         for item in items {
-            let display_name = item.display_name();
-            let item_mime = item.mime_type.clone();
-            let Some(handle) = item.content() else {
-                log::warn!("dropped item {display_name:?} has no readable content");
-                continue;
-            };
-            let meta = handle.metadata();
-            let file_name = if !display_name.is_empty() {
-                display_name
-            } else if !meta.name.is_empty() {
-                meta.name
-            } else {
-                "attachment.bin".to_owned()
-            };
-            let mime_type = item_mime
-                .or(meta.mime_type)
-                .filter(|mime| !mime.is_empty())
-                .unwrap_or_else(|| mime_from_file_name(&file_name).to_owned());
-            match handle.read_all().await {
-                Ok(bytes) if !bytes.is_empty() => {
-                    on_attachment(chat_id, file_name, mime_type, bytes);
-                }
-                Ok(_) => log::warn!("ignored empty dropped file {file_name:?}"),
-                Err(err) => log::warn!("failed to read dropped attachment {file_name:?}: {err}"),
+            match crate::data::IncomingFile::read(&item).await {
+                Ok(file) => on_attachment(chat_id, file.name, file.mime, file.bytes),
+                Err(message) => log::warn!("{message}"),
             }
         }
     });
