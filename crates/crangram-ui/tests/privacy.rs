@@ -2,6 +2,8 @@
 
 #![cfg(feature = "preview")]
 
+#[path = "support/choice.rs"]
+mod choice;
 #[path = "support/scroll.rs"]
 mod scroll;
 #[path = "support/settings.rs"]
@@ -179,12 +181,35 @@ fn the_editor_waits_for_server_exceptions_and_follows_remote_changes() {
     assert!(robot.find_by_tag("privacy-add-always").click());
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("privacy-always-user-41").exists());
-    robot.find_by_tag("privacy-always-user-42").assert_exists();
+    choice::assert_checkbox(
+        &mut robot,
+        "privacy-always-user-42",
+        choice::Check {
+            checked: true,
+            enabled: true,
+        },
+    );
     // This person appears only in the server rule. Moving the exception must remove its opposite.
     assert!(robot.find_by_tag("privacy-add-never").click());
     robot.wait_for_motion();
+    choice::assert_checkbox(
+        &mut robot,
+        "privacy-never-user-42",
+        choice::Check {
+            checked: false,
+            enabled: true,
+        },
+    );
     assert!(robot.find_by_tag("privacy-never-user-42").click());
     robot.wait_for_motion();
+    choice::assert_checkbox(
+        &mut robot,
+        "privacy-never-user-42",
+        choice::Check {
+            checked: true,
+            enabled: true,
+        },
+    );
     scroll_to(&mut robot, "privacy-save", 600.0);
     assert!(robot.find_by_tag("privacy-save").click());
     robot.wait_for_motion();
@@ -234,6 +259,25 @@ fn narrow_privacy_editor_returns_to_the_selected_category() {
         .center()
         .expect("voice messages");
     assert_eq!(returned, at);
+    let tree =
+        cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("categories");
+    let row = tree.find_by_tag(category).expect("voice messages");
+    assert!(row.clickable && row.focusable);
+    assert_eq!(row.widget_role, Some(cranpose::SemanticsWidgetRole::Button));
+    assert!(robot.find_by_tag(category).click());
+    robot.wait_for_motion();
+    let tree = cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("editor");
+    let header = tree.find_by_tag("privacy-title").expect("title");
+    assert!(header.focusable && !header.clickable);
+    use cranpose::prelude::{Key, KeyEvent};
+    assert!(
+        robot
+            .shell_mut()
+            .on_key_event(&KeyEvent::key_down(Key::Escape, ""))
+    );
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("privacy-editor").exists());
+    assert_eq!(robot.find_by_tag(category).center(), Some(at));
 }
 
 #[test]

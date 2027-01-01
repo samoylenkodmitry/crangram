@@ -48,6 +48,16 @@ fn folders(selected: i32) -> AppSnapshot {
     snapshot
 }
 
+#[test]
+fn the_chat_list_conceals_spoilers_in_a_formatted_draft() {
+    let mut snapshot = folders(0);
+    let source = "**Plan ||予定||**";
+    snapshot.dialogs[0].draft = Some(source.into());
+    let mut robot = render(snapshot, |_| {});
+    robot.find_by_text("Plan ••").assert_exists();
+    assert!(!robot.find_by_text(source).exists());
+}
+
 fn many_chats() -> AppSnapshot {
     let mut snapshot = folders(0);
     let chat = snapshot.dialogs[0].clone();

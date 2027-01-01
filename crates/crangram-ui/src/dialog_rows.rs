@@ -1147,7 +1147,7 @@ fn DialogRowContent(
                                     single_line_options(),
                                 );
                             } else if let Some(draft) = draft_text {
-                                let draft_owned = draft.to_string();
+                                let draft_owned = crangram_client::rich_text::draft_preview(draft);
                                 Row(
                                     Modifier::empty().weight(1.0),
                                     RowSpec::new()

@@ -1002,6 +1002,63 @@ fn after_restart(page: types::UpdateDraftMessage, local_edit: bool) -> SignedIn 
 }
 
 #[test]
+fn a_remote_spoiler_inside_a_formatted_link_survives_draft_review_and_restart() {
+    use crangram_client::{client::DraftChoice, parse_markdown, rich_text::draft_preview};
+    for topic_id in [None, Some(42)] {
+        let mut page = quoted_update(6, topic_id);
+        let enums::DraftMessage::DraftMessage(body) = &mut page.draft else {
+            panic!("draft")
+        };
+        body.message = "📄 Plan 予定".into();
+        body.entities = Some(vec![
+            enums::MessageEntity::Bold(types::MessageEntityBold {
+                offset: 3,
+                length: 7,
+            }),
+            enums::MessageEntity::TextUrl(types::MessageEntityTextUrl {
+                offset: 3,
+                length: 7,
+                url: "https://example.org/plan".into(),
+            }),
+            enums::MessageEntity::Spoiler(types::MessageEntitySpoiler {
+                offset: 8,
+                length: 2,
+            }),
+        ]);
+        let mut app = after_restart(page, true);
+        if topic_id.is_some() {
+            app.client.dispatch(ClientCommand::SelectForumTopic {
+                chat: CHAT,
+                topic_id,
+            });
+            app.client.tick();
+        }
+        let remote = app.client.draft_conflict().expect("offline conflict");
+        assert_eq!(draft_preview(&remote.text), "📄 Plan ••");
+        assert!(remote.reply.is_some());
+        let parsed = parse_markdown(&remote.text);
+        assert_eq!(parsed.text, "📄 Plan 予定");
+        let entities = crangram_client::encode_entities(&parsed.text, &parsed.entities);
+        assert_eq!(entities.len(), 3);
+        assert!(entities.iter().any(
+            |e| matches!(e, enums::MessageEntity::Spoiler(s) if s.offset == 8 && s.length == 2)
+        ));
+        app.client.dispatch(ClientCommand::ResolveDraft {
+            draft: remote.clone(),
+            current: "Unsent".into(),
+            choice: DraftChoice::Telegram,
+        });
+        assert!(app.client.draft_conflict().is_none());
+        reopen_chat(&mut app);
+        let saved = match topic_id {
+            Some(topic) => topic_text(&app, topic),
+            None => draft(&app),
+        };
+        assert_eq!(saved, Some(remote.text.as_str()));
+    }
+}
+
+#[test]
 fn a_newer_dialog_page_restores_the_new_quoted_reply_without_a_live_update() {
     let mut update = quoted_update(6, None);
     let enums::DraftMessage::DraftMessage(body) = &mut update.draft else {

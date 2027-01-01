@@ -8,8 +8,9 @@ use crangram_client::{
 };
 use cranpose::{
     prelude::{
-        Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec,
-        ScrollState, Text, VerticalAlignment, composable, key, remember, rememberMutableStateOf,
+        Alignment, Box, BoxSpec, Column, ColumnSpec, LaunchedEffect, LinearArrangement, Modifier,
+        Row, RowSpec, ScrollState, Text, VerticalAlignment, composable, key, remember,
+        rememberMutableStateOf,
     },
     text::FontWeight,
 };
@@ -21,7 +22,10 @@ use crate::{
     switch_row::ChoiceRow,
     tab_lens::Segment,
     theme::{CrangramPalette, text_style},
-    widgets::{CrangramVerticalScrollbar, PillButton, glass_modal_modifier},
+    widgets::{
+        Callback, CheckPill, CrangramVerticalScrollbar, FocusRef, PillButtonEnabled,
+        glass_modal_modifier,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,13 +44,24 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
     let dialogs = vm.get().dialogs_slice().collectAsStateWithLifecycle().get();
     let selected_kind = rememberMutableStateOf(|| None::<PrivacySettingKind>);
     let categories = remember(|| ScrollState::new(0.0)).with(|s| *s);
+    let previous = rememberMutableStateOf(|| None::<PrivacySettingKind>);
+    let active = selected_kind.get().filter(|kind| privacy.offers(*kind));
+    let return_to = previous.get().filter(|kind| privacy.offers(*kind));
+    let back = Callback::new(move || {
+        if active.is_some() {
+            previous.set(active);
+            selected_kind.set(None);
+        } else {
+            vm.get().on_close_privacy();
+        }
+    });
 
-    crate::list_actions::ActionDialog(
-        crate::widgets::Callback::new(move || vm.get().on_close_privacy()),
-        move |place| {
+    // Each page owns its swipe progress. The list retains its scroll position.
+    key(active, || {
+        crate::list_actions::ActionDialog(back.clone(), move |place| {
             let state = privacy.clone();
             let dialogs_snap = dialogs.clone();
-            let active = selected_kind.get().filter(|kind| state.offers(*kind));
+            let back = back.clone();
             let scroll = match active {
                 None => categories,
                 Some(kind) => key(kind, || remember(|| ScrollState::new(0.0)).with(|s| *s)),
@@ -66,6 +81,7 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
                 move || {
                     let state_col = state.clone();
                     let dialogs_col = dialogs_snap.clone();
+                    let back = back.clone();
                     Column(
                         Modifier::empty()
                             .fill_max_width()
@@ -73,11 +89,13 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
                             .padding(20.0),
                         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
                         move || {
-                            PrivacyHeader(active, selected_kind, palette, vm);
+                            PrivacyHeader(active, back.clone(), palette, vm);
                             if let Some(err) = state_col.error.clone() {
                                 Text(
                                     err,
-                                    Modifier::empty().test_tag("privacy-error"),
+                                    Modifier::empty()
+                                        .test_tag("privacy-error")
+                                        .live_region(cranpose::LiveRegionMode::Assertive),
                                     text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
                                 );
                             }
@@ -104,7 +122,9 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
                                         } else {
                                             "Refresh to load this setting."
                                         },
-                                        Modifier::empty().test_tag("privacy-unavailable"),
+                                        Modifier::empty()
+                                            .test_tag("privacy-unavailable")
+                                            .live_region(cranpose::LiveRegionMode::Polite),
                                         text_style(
                                             13.0,
                                             FontWeight::MEDIUM,
@@ -113,7 +133,12 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
                                     );
                                 }
                             } else {
-                                PrivacyCategoryList(state_col.clone(), selected_kind, palette);
+                                PrivacyCategoryList(
+                                    state_col.clone(),
+                                    selected_kind,
+                                    return_to,
+                                    palette,
+                                );
                             }
                         },
                     );
@@ -124,14 +149,14 @@ pub(crate) fn PrivacyDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
                     );
                 },
             );
-        },
-    );
+        })
+    });
 }
 
 #[composable]
 fn PrivacyHeader(
     active: Option<PrivacySettingKind>,
-    selected_kind: cranpose::MutableState<Option<PrivacySettingKind>>,
+    back: Callback,
     palette: CrangramPalette,
     vm: Handle<SettingsViewModel>,
 ) {
@@ -145,19 +170,22 @@ fn PrivacyHeader(
                 IconKind::Back,
                 IconButtonSpec::round(palette.surface, palette.text_primary, 36.0),
                 Modifier::empty().test_tag("privacy-back"),
-                move || {
-                    if active.is_some() {
-                        selected_kind.set(None);
-                    } else {
-                        vm.get().on_close_privacy();
-                    }
-                },
+                move || back.call(),
             );
+            let focus = remember(FocusRef::new).with(Clone::clone);
             Text(
                 active.map_or("Privacy", PrivacySettingKind::label),
-                Modifier::empty().weight(1.0),
+                Modifier::empty()
+                    .weight(1.0)
+                    .test_tag("privacy-title")
+                    .heading()
+                    .focus_requester(focus.as_requester())
+                    .focusable(),
                 text_style(16.5, FontWeight::BOLD, palette.text_primary),
             );
+            if active.is_some() {
+                LaunchedEffect((), async move |_| focus.request_focus());
+            }
             VectorIconButtonWithModifier(
                 IconKind::Refresh,
                 IconButtonSpec::round(palette.surface, palette.accent_text, 36.0),
@@ -184,6 +212,7 @@ fn PrivacyHeader(
 fn PrivacyCategoryList(
     state: PrivacySettingsState,
     selected_kind: cranpose::MutableState<Option<PrivacySettingKind>>,
+    return_to: Option<PrivacySettingKind>,
     palette: CrangramPalette,
 ) {
     Column(
@@ -192,7 +221,9 @@ fn PrivacyCategoryList(
             .test_tag("privacy-category-list"),
         ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(8.0)),
         move || {
-            for (kind, rule) in state.entries.clone() {
+            let focus = remember(FocusRef::new).with(Clone::clone);
+            for (kind, rule) in &state.entries {
+                let kind = *kind;
                 if !state.offers(kind) {
                     continue;
                 }
@@ -209,8 +240,29 @@ fn PrivacyCategoryList(
                     (0, n) => format!("{} (-{n})", rule.audience.label()),
                     (a, n) => format!("{} (+{a}, -{n})", rule.audience.label()),
                 };
+                let state_label = if rule.loaded
+                    && kind != PrivacySettingKind::FreeMessages
+                    && (allow_n > 0 || never_n > 0)
+                {
+                    format!(
+                        "{}, always allow {allow_n}, never allow {never_n}",
+                        rule.audience.label()
+                    )
+                } else {
+                    summary.clone()
+                };
+                let row = if return_to == Some(kind) {
+                    Modifier::empty().focus_requester(focus.as_requester())
+                } else {
+                    Modifier::empty()
+                };
                 Column(
-                    crate::glass::card(Modifier::empty().fill_max_width(), 12.0, palette)
+                    crate::glass::card(row.fill_max_width(), 12.0, palette)
+                        .content_description(kind.label())
+                        .semantics(move |config| {
+                            config.role = Some(cranpose::SemanticsWidgetRole::Button);
+                            config.state_description = Some(state_label.clone());
+                        })
                         .clickable(move |_| selected_kind.set(Some(kind)))
                         .padding(12.0)
                         .test_tag(format!("privacy-kind-{}", kind.slug())),
@@ -228,6 +280,9 @@ fn PrivacyCategoryList(
                         );
                     },
                 );
+            }
+            if return_to.is_some() {
+                LaunchedEffect(return_to, async move |_| focus.request_focus());
             }
         },
     );
@@ -395,11 +450,16 @@ fn PrivacyRuleEditor(
             let save_never_u: Vec<i64> = never_u.iter().copied().collect();
             let save_allow_c: Vec<i64> = allow_c.iter().copied().collect();
             let save_never_c: Vec<i64> = never_c.iter().copied().collect();
-            PillButton(
-                if saving { "Saving…" } else { "Save Privacy" }.to_owned(),
+            let action = if saving { "Saving…" } else { "Save Privacy" };
+            PillButtonEnabled(
+                action.to_owned(),
                 palette.accent,
                 palette.text_on_accent,
-                Modifier::empty().fill_max_width().test_tag("privacy-save"),
+                !saving,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("privacy-save")
+                    .content_description(action),
                 move || {
                     if !saving {
                         vm.get().on_set_privacy_setting(PrivacyRuleUpdate {
@@ -428,14 +488,18 @@ fn ExceptionSection(
     palette: CrangramPalette,
 ) {
     let open = picker_bucket.get() == Some(bucket);
-    Row(
+    let status = if open { "Expanded" } else { "Collapsed" };
+    Column(
         crate::glass::card(Modifier::empty().fill_max_width(), 12.0, palette)
+            .content_description(title)
+            .semantics(move |config| {
+                config.role = Some(cranpose::SemanticsWidgetRole::Button);
+                config.state_description = Some(format!("{status}, {count} selected"));
+            })
             .clickable(move |_| picker_bucket.set(if open { None } else { Some(bucket) }))
             .padding(10.0)
             .test_tag(tag),
-        RowSpec::new()
-            .horizontal_arrangement(LinearArrangement::SpaceBetween)
-            .vertical_alignment(VerticalAlignment::CenterVertically),
+        ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
         move || {
             Text(
                 title,
@@ -496,34 +560,41 @@ fn PeerExceptionPicker(
                     )
                 };
                 let group = if peer.is_chat { "Group · " } else { "" };
-                let mark = if checked { "✓ " } else { "" };
-                PillButton(
-                    format!("{mark}{group}{}", peer.name),
-                    if checked {
-                        palette.accent_soft
-                    } else {
-                        palette.surface
-                    },
-                    if checked {
-                        palette.accent_text
-                    } else {
-                        palette.text_primary
-                    },
-                    Modifier::empty()
-                        .fill_max_width()
-                        .test_tag(format!("privacy-{prefix}-{kind}-{id}")),
-                    move || {
-                        let mut next = target.get();
-                        if !next.remove(&id) {
-                            next.insert(id);
-                            let mut other = opposite.get();
-                            if other.remove(&id) {
-                                opposite.set(other);
+                let label = format!("{group}{}", peer.name);
+                let ink = if checked {
+                    palette.accent_text
+                } else {
+                    palette.text_primary
+                };
+                key((prefix, kind, id), || {
+                    CheckPill(
+                        label,
+                        checked,
+                        if checked {
+                            palette.accent_soft
+                        } else {
+                            palette.surface
+                        },
+                        ink,
+                        Modifier::empty()
+                            .fill_max_width()
+                            .test_tag(format!("privacy-{prefix}-{kind}-{id}")),
+                        move || {
+                            if checked {
+                                target.update(|peers| {
+                                    peers.remove(&id);
+                                });
+                            } else {
+                                opposite.update(|peers| {
+                                    peers.remove(&id);
+                                });
+                                target.update(|peers| {
+                                    peers.insert(id);
+                                });
                             }
-                        }
-                        target.set(next);
-                    },
-                );
+                        },
+                    )
+                });
             }
         },
     );
