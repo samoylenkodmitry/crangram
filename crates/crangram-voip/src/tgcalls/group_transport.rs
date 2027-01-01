@@ -36,7 +36,7 @@ pub struct GroupAnswer {
     pub password: String,
     /// SHA-256 fingerprints from the authenticated join response.
     pub fingerprints: Vec<String>,
-    /// Negotiated video formats. The first compatible profile also drives the camera.
+    /// Negotiated video formats. The first H.264 profile drives the camera.
     pub video_formats: super::GroupVideoFormats,
     /// Datagram endpoints of the media server.
     pub candidates: Vec<GroupCandidate>,
@@ -94,7 +94,11 @@ impl GroupTransport {
             return Err(invalid_answer());
         }
         let source = offer.source().cast_unsigned();
-        let profile = answer.video_formats.payloads.first();
+        let profile = answer
+            .video_formats
+            .payloads
+            .iter()
+            .find(|p| p.codec == super::VideoRxCodec::H264);
         let camera = offer
             .camera_sources()
             .zip(profile.map(|p| p.primary))

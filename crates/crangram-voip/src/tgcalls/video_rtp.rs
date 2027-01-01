@@ -5,7 +5,7 @@ use super::RtpMarker;
 
 const ANNEX_B_START_CODE: [u8; 4] = [0x00, 0x00, 0x00, 0x01];
 const MAX_FU_A_PAYLOAD: usize = 1_160;
-const MAX_ACCESS_UNIT_BYTES: usize = 512 * 1024;
+pub(super) const MAX_ACCESS_UNIT_BYTES: usize = 512 * 1024;
 pub(super) const MAX_PICTURE_PACKETS: usize = MAX_ACCESS_UNIT_BYTES.div_ceil(MAX_FU_A_PAYLOAD);
 const NAL_TYPE_STAP_A: u8 = 24;
 const NAL_TYPE_FU_A: u8 = 28;
@@ -26,11 +26,13 @@ const REMB_MAX_BPS: u32 = 2_400_000;
 pub enum VideoRxCodec {
     /// H.264 (AVC) Annex-B byte stream (`00 00 00 01 <NAL> ...`).
     H264,
+    /// VP8 raw coded frame after RFC 7741 payload descriptor removal.
+    Vp8,
     /// VP9 raw coded frame or superframe.
     Vp9,
 }
 
-/// Reassembled video access unit received over RTP (`H.264` Annex-B or `VP9` frame).
+/// Reassembled video access unit received over RTP (H.264 Annex-B or a VP8 or VP9 frame).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VideoAccessUnit {
     /// Video codec of `data`.
@@ -41,7 +43,7 @@ pub struct VideoAccessUnit {
     pub is_keyframe: bool,
     /// Clockwise rotation in degrees (`0`, `90`, `180`, `270`) signaled via RTP CVO or `MediaState`.
     pub rotation_deg: i32,
-    /// Encoded frame bytes (`00 00 00 01 <NAL> ...` for H.264, raw VP9 frame for VP9).
+    /// Encoded frame bytes (`00 00 00 01 <NAL> ...` for H.264, raw frame for VP8 or VP9).
     pub data: Vec<u8>,
 }
 

@@ -9,7 +9,7 @@ use crangram_voip::{
     conference::Conference,
     tgcalls::{GroupTransport, GroupVideoReceiver, GroupVideoSource, RtpPacket, VideoAccessUnit},
 };
-use cranpose_services::{VideoCodec, fill_random, monotonic_nanos};
+use cranpose_services::{fill_random, monotonic_nanos};
 use serde_json::json;
 use zeroize::Zeroizing;
 
@@ -17,8 +17,10 @@ use super::Session;
 use crate::{
     ActiveGroupCall, ChatId, ConferenceSource, ConferenceVideo, DirtySlices,
     client::{
-        PendingRpc, TelegramClient, group_calls::input_group_call, random_i64, tracked_rpc,
-        voip::CallVideoPipeline,
+        PendingRpc, TelegramClient,
+        group_calls::input_group_call,
+        random_i64, tracked_rpc,
+        voip::{CallVideoPipeline, decoder_codec},
     },
     model::RemoteVideoStream,
     updates::peer_to_chat_id,
@@ -150,8 +152,8 @@ fn deliver<'a>(
     submitted: &'a mut bool,
 ) -> impl FnMut(&VideoAccessUnit) -> bool + 'a {
     move |unit| {
-        let accepted = decoder.decode_rx(unit).1;
-        *submitted |= accepted;
+        let (reopened, accepted) = decoder.decode_rx(unit);
+        *submitted = accepted || (!reopened && *submitted);
         accepted
     }
 }
@@ -324,9 +326,14 @@ fn subscribe(
         .and_then(|sources| session.transport.video_receiver(target.user, sources))
         .ok_or("The participant's video changed or stopped. Select the feed again.")?;
     let mut decoder = CallVideoPipeline::new();
-    decoder.ensure_decoder(VideoCodec::H264);
+    for format in receiver.codecs() {
+        decoder.ensure_decoder(decoder_codec(format));
+        if decoder.remote_frames().is_some() {
+            break;
+        }
+    }
     if decoder.remote_frames().is_none() {
-        return Err("This device cannot display H.264 calls.");
+        return Err("This device cannot decode the available video formats.");
     }
     let mut seed = Zeroizing::new([0_u8; 32]);
     fill_random(&mut seed[..]).map_err(|_| "Could not start a secure video channel.")?;
@@ -358,10 +365,16 @@ pub(super) fn update(c: &mut TelegramClient) {
         unavailable(c, "Video disconnected. Select the feed to retry.");
         return;
     }
+    let Some(frames) = video.decoder.remote_frames() else {
+        unavailable(c, "This device cannot decode the selected video.");
+        return;
+    };
     if video.submitted
         && let Some(selection) = &mut c.group_call.conference_video
-        && selection.stream.is_none()
-        && let Some(frames) = video.decoder.remote_frames()
+        && selection
+            .stream
+            .as_ref()
+            .is_none_or(|stream| stream.frames() != *frames)
     {
         selection.stream = Some(RemoteVideoStream::new(frames.clone()));
         c.mark_dirty_slices(DirtySlices::CALL);

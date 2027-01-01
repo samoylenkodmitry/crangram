@@ -8,11 +8,13 @@ mod group_transport;
 mod group_video;
 mod group_voice;
 mod h264_enc;
+mod incoming_video;
 mod rtp_srtp;
 mod session;
 mod signaling;
 mod turn;
 mod video_rtp;
+mod vp8;
 
 pub use cert::{generate_self_signed_cert, sha256_fingerprint_colon_hex, verify_cert_fingerprint};
 pub use error::TgCallsError;

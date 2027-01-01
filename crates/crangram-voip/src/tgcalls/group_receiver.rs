@@ -2,26 +2,29 @@
 //! own sequence space. Only complete, authenticated pictures reach the caller.
 
 use super::{
-    GroupRtx, H264Depacketizer, IncomingVideoRtp, OrderedVideoPacket, RtpMarker, RtpPacket,
-    TgCallsError, VideoAccessUnit, VideoRtpReorderer, VideoRxCodec, build_rtcp_nack,
-    build_rtcp_pli, build_rtcp_remb, build_rtcp_rr,
+    GroupRtx, IncomingVideoRtp, OrderedVideoPacket, RtpMarker, RtpPacket, TgCallsError,
+    VideoAccessUnit, VideoRtpReorderer, VideoRxCodec, build_rtcp_nack, build_rtcp_pli,
+    build_rtcp_remb, build_rtcp_rr,
     group_voice::MEDIA_CHANNEL,
+    incoming_video::Pictures,
     session::{PLI_MIN_INTERVAL_MS, RR_REMB_INTERVAL_MS},
 };
 use crate::conference::Conference;
 
-/// Supported incoming H.264 profiles from a single join answer.
+/// Supported conference video formats from a single join answer.
 #[derive(Clone, Default)]
 pub struct GroupVideoFormats {
-    /// Non-interleaved H.264 video and associated recovery formats.
+    /// Primary video and associated recovery formats.
     pub payloads: Vec<GroupVideoPayload>,
     /// Negotiated RFC 5285 video orientation extension, if present.
     pub orientation: Option<u8>,
 }
 
-/// A negotiated primary H.264 payload and its optional RTX mapping.
+/// A negotiated primary video payload and its optional RTX mapping.
 #[derive(Clone, Copy)]
 pub struct GroupVideoPayload {
+    /// Codec of the primary stream and its RTX packets.
+    pub codec: VideoRxCodec,
     /// Dynamic RTP payload type.
     pub primary: u8,
     /// RFC 4588 repair payload associated with this primary type.
@@ -48,7 +51,7 @@ pub struct GroupVideoSource {
 #[derive(Default)]
 struct Track {
     order: VideoRtpReorderer,
-    h264: H264Depacketizer,
+    pictures: Pictures,
     waiting: bool,
     last_request: Option<u64>,
     last_report: Option<u64>,
@@ -61,7 +64,7 @@ struct Layer {
     track: Option<Box<Track>>,
 }
 
-/// H.264 reception state scoped to a single sender in one verified conference.
+/// Video reception state scoped to a single sender in one verified conference.
 pub struct GroupVideoReceiver {
     user: i64,
     formats: GroupVideoFormats,
@@ -99,6 +102,11 @@ impl GroupVideoReceiver {
                 .collect(),
             active: None,
         })
+    }
+
+    /// Returns the codecs available on this negotiated endpoint.
+    pub fn codecs(&self) -> impl Iterator<Item = VideoRxCodec> + '_ {
+        self.formats.payloads.iter().map(|p| p.codec)
     }
 
     /// Queue a packet from the SRTP transport. A paired RTX packet carries the
@@ -145,7 +153,7 @@ impl GroupVideoReceiver {
         track.updated = true;
         track.nack = format.repair.is_some() && layer.source.repair.is_some();
         let packets = track.order.push(IncomingVideoRtp {
-            codec: VideoRxCodec::H264,
+            codec: format.codec,
             seq,
             timestamp: packet.timestamp,
             marker: if packet.marker {
@@ -247,14 +255,8 @@ impl Track {
         packet: OrderedVideoPacket,
         now_ms: u64,
     ) -> Option<VideoAccessUnit> {
-        let unit = self.h264.push_rtp(
-            packet.seq,
-            packet.timestamp,
-            packet.marker,
-            packet.rotation_deg,
-            &packet.payload,
-        );
-        if self.h264.take_needs_keyframe() {
+        let unit = self.pictures.push(&packet);
+        if self.pictures.take_request() {
             self.waiting = true;
         }
         let mut unit = unit?;
@@ -262,7 +264,15 @@ impl Track {
             self.waiting = true;
             return None;
         };
-        if prefix == 0 || prefix >= clear.len() || !clear.starts_with(&[0, 0, 0, 1]) {
+        let valid = match unit.codec {
+            VideoRxCodec::H264 => prefix > 0 && clear.starts_with(&[0, 0, 0, 1]),
+            VideoRxCodec::Vp8 => {
+                prefix == (if unit.is_keyframe { 10 } else { 1 })
+                    && super::vp8::keyframe(&clear) == Some(unit.is_keyframe)
+            }
+            VideoRxCodec::Vp9 => false,
+        };
+        if !valid || prefix >= clear.len() {
             self.waiting = true;
             return None;
         }

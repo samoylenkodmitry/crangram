@@ -19,16 +19,16 @@ use crate::{
         VoiceEncoder,
     },
     tgcalls::{
-        DtlsFingerprint, FeedbackType, H264_CLOCK_RATE, H264_PAYLOAD_TYPE, H264Depacketizer,
-        IncomingVideoRtp, InitialSetup, MediaContent, MediaKind, MediaState, NegotiateChannels,
-        OPUS_CLOCK_RATE, OPUS_FRAME_SAMPLES, OPUS_PAYLOAD_TYPE, OrderedVideoPacket, PayloadType,
-        RtcpFeedbackEvent, RtpExtension, RtpMarker, SignalingCrypto, SignalingMessage, SrtpContext,
-        SrtpRole, SsrcGroup, TgCallsError, UnprotectOutcome, VideoAccessUnit, VideoRtpReorderer,
-        VideoRxCodec, Vp9Depacketizer, build_rtcp_nack, build_rtcp_pli, build_rtcp_remb,
-        build_rtcp_rr,
+        DtlsFingerprint, FeedbackType, H264_CLOCK_RATE, H264_PAYLOAD_TYPE, IncomingVideoRtp,
+        InitialSetup, MediaContent, MediaKind, MediaState, NegotiateChannels, OPUS_CLOCK_RATE,
+        OPUS_FRAME_SAMPLES, OPUS_PAYLOAD_TYPE, OrderedVideoPacket, PayloadType, RtcpFeedbackEvent,
+        RtpExtension, RtpMarker, SignalingCrypto, SignalingMessage, SrtpContext, SrtpRole,
+        SsrcGroup, TgCallsError, UnprotectOutcome, VideoAccessUnit, VideoRtpReorderer,
+        VideoRxCodec, build_rtcp_nack, build_rtcp_pli, build_rtcp_remb, build_rtcp_rr,
         cert::{generate_self_signed_cert, sha256_fingerprint_colon_hex, verify_cert_fingerprint},
-        decode_signaling_message, encode_signaling_message, is_rtcp_packet, packetize_h264_annex_b,
-        parse_rtcp_feedback,
+        decode_signaling_message, encode_signaling_message,
+        incoming_video::Pictures,
+        is_rtcp_packet, packetize_h264_annex_b, parse_rtcp_feedback,
         signaling::CallDirection,
         turn::{TurnClient, TurnEvent, decode_plain_addr, decode_xor_addr},
     },
@@ -67,7 +67,7 @@ pub struct WebRtcIceServer {
 pub struct TgCallsConfig {
     /// `true` for the caller (ICE controlling by default), `false` for the callee.
     pub is_outgoing: bool,
-    /// Whether video negotiation and H.264 receive/send channels are enabled.
+    /// Whether to negotiate video channels. The sender uses H.264.
     pub video_enabled: bool,
     /// Video codecs the local platform decoder can accept from the remote peer.
     pub rx_video_codecs: Vec<VideoRxCodec>,
@@ -136,7 +136,7 @@ struct PendingStunProbe {
     server_addr: SocketAddr,
 }
 
-/// Sans-I/O `tgcalls/v2` (`9.0.0`/`8.0.0`) WebRTC voice + H.264 video session over ICE/TURN/DTLS/SRTP.
+/// Sans-I/O `tgcalls/v2` (`9.0.0`/`8.0.0`) WebRTC voice and video session over ICE/TURN/DTLS/SRTP.
 pub struct TgCallsSession {
     is_outgoing: bool,
     video_enabled: bool,
@@ -180,8 +180,7 @@ pub struct TgCallsSession {
     tx_opus_pt: u8,
     rx_opus_pt: u8,
     tx_h264_pt: u8,
-    rx_h264_pts: Vec<u8>,
-    rx_vp9_pts: Vec<u8>,
+    rx_video_pts: Vec<(u8, VideoRxCodec)>,
     rx_rtx_pts: Vec<(u8, u8)>,
     rx_cvo_ext_id: Option<u8>,
     rx_cvo_seen: bool,
@@ -213,8 +212,7 @@ pub struct TgCallsSession {
     peer_video_rotation: i32,
     pending_media_state: bool,
     video_reorderer: VideoRtpReorderer,
-    h264_depacketizer: H264Depacketizer,
-    vp9_depacketizer: Vp9Depacketizer,
+    pictures: Pictures,
     rx_video_units: Vec<VideoAccessUnit>,
     last_pli_ms: u64,
     last_rr_remb_ms: u64,
@@ -315,16 +313,11 @@ impl TgCallsSession {
             local_video_rtx_ssrc: derive_u32(&config.entropy, b"crangram-vrtx-ss!"),
             remote_video_ssrc: None,
             remote_video_rtx_ssrc: None,
-            rx_video_codecs: if config.rx_video_codecs.is_empty() {
-                vec![VideoRxCodec::H264]
-            } else {
-                config.rx_video_codecs
-            },
+            rx_video_codecs: config.rx_video_codecs,
             tx_opus_pt: OPUS_PAYLOAD_TYPE,
             rx_opus_pt: OPUS_PAYLOAD_TYPE,
             tx_h264_pt: H264_PAYLOAD_TYPE,
-            rx_h264_pts: vec![H264_PAYLOAD_TYPE, 100, 104, 126],
-            rx_vp9_pts: Vec::new(),
+            rx_video_pts: Vec::new(),
             rx_rtx_pts: Vec::new(),
             rx_cvo_ext_id: Some(4),
             rx_cvo_seen: false,
@@ -356,8 +349,7 @@ impl TgCallsSession {
             peer_video_rotation: 0,
             pending_media_state: false,
             video_reorderer: VideoRtpReorderer::new(),
-            h264_depacketizer: H264Depacketizer::new(),
-            vp9_depacketizer: Vp9Depacketizer::new(),
+            pictures: Pictures::default(),
             rx_video_units: Vec::new(),
             last_pli_ms: 0,
             last_rr_remb_ms: 0,
@@ -647,12 +639,12 @@ impl TgCallsSession {
         Ok(())
     }
 
-    /// Drains all reassembled remote H.264 Annex-B video access units received since the last call.
+    /// Drains reassembled remote frames in the negotiated codec since the last call.
     pub fn drain_video_access_units(&mut self) -> Vec<VideoAccessUnit> {
         mem::take(&mut self.rx_video_units)
     }
 
-    /// Requests an H.264 IDR keyframe from the remote peer via RTCP PLI (rate-limited).
+    /// Requests a keyframe from the remote peer via RTCP PLI (rate-limited).
     pub fn request_keyframe(&mut self, now_ms: u64) {
         self.advance_clock(now_ms);
         self.maybe_send_pli(self.last_now_ms);
@@ -783,9 +775,7 @@ impl TgCallsSession {
         self.flush_video_nacks();
         self.maybe_send_rr_remb(now_ms);
 
-        if self.h264_depacketizer.take_needs_keyframe()
-            || self.vp9_depacketizer.take_needs_keyframe()
-        {
+        if self.pictures.take_request() {
             self.maybe_send_pli(now_ms);
         }
     }
@@ -1029,6 +1019,14 @@ impl TgCallsSession {
             // Strip transport-wide-cc / transport-cc so libwebrtc uses RTCP RR + REMB + NACK
             // instead of starving bitrate waiting for unimplemented TWCC feedback packets.
             let mut answer_contents = Vec::with_capacity(neg.contents.len());
+            // Resolve the shared RTP namespace even when the offer lists video first.
+            let reserved_audio = neg
+                .contents
+                .iter()
+                .filter(|content| content.kind == MediaKind::Audio)
+                .flat_map(|content| &content.payload_types)
+                .find(|pt| pt.name.eq_ignore_ascii_case("opus"))
+                .map_or(self.rx_opus_pt, |pt| pt.id);
             for content in &neg.contents {
                 match content.kind {
                     MediaKind::Audio => {
@@ -1052,24 +1050,49 @@ impl TgCallsSession {
                         }
                     }
                     MediaKind::Video => {
-                        let accept_h264 = self.rx_video_codecs.contains(&VideoRxCodec::H264);
-                        let accept_vp9 = self.rx_video_codecs.contains(&VideoRxCodec::Vp9);
-                        let mut matched: Vec<PayloadType> = Vec::new();
-                        let mut h264_ids = Vec::new();
-                        let mut vp9_ids = Vec::new();
+                        let mut matched = Vec::new();
+                        let mut offered = Vec::new();
+                        let valid = |pt: &PayloadType| {
+                            pt.clockrate == H264_CLOCK_RATE
+                                && pt.id != reserved_audio
+                                && pt.id <= 127
+                                && content
+                                    .payload_types
+                                    .iter()
+                                    .filter(|p| p.id == pt.id)
+                                    .count()
+                                    == 1
+                        };
                         for pt in &content.payload_types {
-                            if accept_h264 && pt.name.eq_ignore_ascii_case("h264") {
-                                h264_ids.push(pt.id);
-                                matched.push(strip_transport_cc_feedback(pt));
-                            } else if accept_vp9 && pt.name.eq_ignore_ascii_case("vp9") {
-                                vp9_ids.push(pt.id);
+                            if !valid(pt) {
+                                continue;
+                            }
+                            if let Some(&codec) = self.rx_video_codecs.iter().find(|&&codec| {
+                                pt.name.eq_ignore_ascii_case(match codec {
+                                    VideoRxCodec::H264 => "h264",
+                                    VideoRxCodec::Vp8 => "vp8",
+                                    VideoRxCodec::Vp9 => "vp9",
+                                })
+                            }) {
+                                offered.push((pt.id, codec));
                                 matched.push(strip_transport_cc_feedback(pt));
                             }
                         }
+                        if self.remote_video_ssrc != Some(content.ssrc)
+                            || self.rx_video_pts != offered
+                        {
+                            self.video_reorderer = VideoRtpReorderer::new();
+                            self.pictures = Pictures::default();
+                            self.rx_video_units.clear();
+                            self.rx_video_packets = 0;
+                            self.rx_rtx_pts.clear();
+                            self.remote_video_rtx_ssrc = None;
+                            self.remote_video_ssrc = None;
+                            self.rx_cvo_ext_id = None;
+                            self.rx_cvo_seen = false;
+                        }
+                        self.rx_video_pts = offered;
                         if !matched.is_empty() {
-                            if self.remote_video_ssrc != Some(content.ssrc) {
-                                self.video_reorderer = VideoRtpReorderer::new();
-                            }
                             self.remote_video_ssrc = Some(content.ssrc);
                             self.remote_video_rtx_ssrc = content
                                 .ssrc_groups
@@ -1080,21 +1103,21 @@ impl TgCallsSession {
                                         && g.ssrcs[0] == content.ssrc
                                 })
                                 .map(|g| g.ssrcs[1]);
-                            self.rx_h264_pts.clone_from(&h264_ids);
-                            self.rx_vp9_pts.clone_from(&vp9_ids);
-                            if let Some(ext) = content
+                            self.rx_cvo_ext_id = content
                                 .rtp_extensions
                                 .iter()
                                 .find(|e| e.uri.contains("video-orientation"))
-                            {
-                                self.rx_cvo_ext_id = Some(ext.id);
-                            }
+                                .map(|ext| ext.id);
                             let mut rtx_pts = Vec::new();
                             for pt in &content.payload_types {
                                 if pt.name.eq_ignore_ascii_case("rtx")
+                                    && valid(pt)
                                     && let Some(apt) = pt.parameters.iter().find_map(|(k, v)| {
                                         (k == "apt").then(|| v.parse::<u8>().ok()).flatten().filter(
-                                            |apt| h264_ids.contains(apt) || vp9_ids.contains(apt),
+                                            |apt| {
+                                                rx_video_codec_for_pt(&self.rx_video_pts, *apt)
+                                                    .is_some()
+                                            },
                                         )
                                     })
                                 {
@@ -1122,12 +1145,11 @@ impl TgCallsSession {
                 }
             }
             log::info!(
-                "tgcalls incoming channels negotiated: peer_video_ssrc={:?} rtx_ssrc={:?} rx_opus_pt={} rx_h264_pts={:?} rx_vp9_pts={:?} rx_rtx_pts={:?}",
+                "tgcalls incoming channels negotiated: peer_video_ssrc={:?} rtx_ssrc={:?} rx_opus_pt={} rx_video_pts={:?} rx_rtx_pts={:?}",
                 self.remote_video_ssrc,
                 self.remote_video_rtx_ssrc,
                 self.rx_opus_pt,
-                self.rx_h264_pts,
-                self.rx_vp9_pts,
+                self.rx_video_pts,
                 self.rx_rtx_pts
             );
             self.queue_signaling(&SignalingMessage::NegotiateChannels(NegotiateChannels {
@@ -1340,10 +1362,9 @@ impl TgCallsSession {
                     .jitter
                     .push(u32::from(rtp.seq), rtp.payload, self.last_now_ms as f64);
                 Vec::new()
-            } else if let Some(codec) =
-                rx_video_codec_for_pt(&self.rx_h264_pts, &self.rx_vp9_pts, rtp.payload_type)
+            } else if self.remote_video_ssrc == Some(rtp.ssrc)
+                && let Some(codec) = rx_video_codec_for_pt(&self.rx_video_pts, rtp.payload_type)
             {
-                self.remote_video_ssrc = Some(rtp.ssrc);
                 if let Some(deg) = self
                     .rx_cvo_ext_id
                     .and_then(|ext_id| rtp.cvo_rotation_deg(ext_id))
@@ -1371,8 +1392,10 @@ impl TgCallsSession {
                 .iter()
                 .copied()
                 .find(|&(rtx_pt, _)| rtx_pt == rtp.payload_type)
-                && let Some(codec) = rx_video_codec_for_pt(&self.rx_h264_pts, &self.rx_vp9_pts, apt)
+                && let Some(codec) = rx_video_codec_for_pt(&self.rx_video_pts, apt)
                 && rtp.payload.len() > 2
+                && self.remote_video_ssrc != Some(rtp.ssrc)
+                && self.remote_video_rtx_ssrc.is_none_or(|id| id == rtp.ssrc)
             {
                 self.remote_video_rtx_ssrc.get_or_insert(rtp.ssrc);
                 if let Some(deg) = self
@@ -1410,22 +1433,7 @@ impl TgCallsSession {
 
     fn dispatch_ordered_video_packets(&mut self, packets: Vec<OrderedVideoPacket>) {
         for pkt in packets {
-            let au = match pkt.codec {
-                VideoRxCodec::H264 => self.h264_depacketizer.push_rtp(
-                    pkt.seq,
-                    pkt.timestamp,
-                    pkt.marker,
-                    pkt.rotation_deg,
-                    &pkt.payload,
-                ),
-                VideoRxCodec::Vp9 => self.vp9_depacketizer.push_rtp(
-                    pkt.seq,
-                    pkt.timestamp,
-                    pkt.marker,
-                    pkt.rotation_deg,
-                    &pkt.payload,
-                ),
-            };
+            let au = self.pictures.push(&pkt);
             if let Some(au) = au {
                 self.on_rx_video_unit(au);
             }
@@ -1778,14 +1786,10 @@ fn build_turn_clients(servers: &[WebRtcIceServer], entropy: [u8; 32]) -> Vec<Tur
     clients
 }
 
-fn rx_video_codec_for_pt(h264_pts: &[u8], vp9_pts: &[u8], pt: u8) -> Option<VideoRxCodec> {
-    if h264_pts.contains(&pt) {
-        Some(VideoRxCodec::H264)
-    } else if vp9_pts.contains(&pt) {
-        Some(VideoRxCodec::Vp9)
-    } else {
-        None
-    }
+fn rx_video_codec_for_pt(formats: &[(u8, VideoRxCodec)], pt: u8) -> Option<VideoRxCodec> {
+    formats
+        .iter()
+        .find_map(|&(id, codec)| (id == pt).then_some(codec))
 }
 
 fn strip_transport_cc_feedback(pt: &PayloadType) -> PayloadType {

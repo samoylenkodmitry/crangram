@@ -3,7 +3,7 @@ use std::net::{IpAddr, SocketAddr};
 use crangram_tl::api::enums;
 use crangram_voip::tgcalls::{
     GroupAnswer, GroupCandidate, GroupRtx, GroupVideoFormats, GroupVideoPayload, H264_CLOCK_RATE,
-    OPUS_PAYLOAD_TYPE,
+    OPUS_PAYLOAD_TYPE, VideoRxCodec,
 };
 use serde_json::Value;
 
@@ -96,11 +96,17 @@ fn video_formats(video: &Value) -> GroupVideoFormats {
     let payloads = codecs
         .iter()
         .filter_map(|codec| {
-            let primary = payload(codecs, codec, "h264")?;
-            if number(&codec["parameters"]["packetization-mode"])? != 1 {
-                return None;
-            }
+            let (primary, format) = if let Some(id) = payload(codecs, codec, "vp8") {
+                (id, VideoRxCodec::Vp8)
+            } else {
+                let primary = payload(codecs, codec, "h264")?;
+                if number(&codec["parameters"]["packetization-mode"])? != 1 {
+                    return None;
+                }
+                (primary, VideoRxCodec::H264)
+            };
             Some(GroupVideoPayload {
+                codec: format,
                 primary,
                 repair: retransmission(codecs, codec, primary),
             })
