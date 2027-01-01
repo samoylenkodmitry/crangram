@@ -3522,6 +3522,8 @@ pub enum ClientCommand {
     ClearChatCache(ChatId),
     /// Removes the selected local copies after rechecking ownership and active transfers.
     ClearCachedItems(Vec<crate::client::storage_usage::CachedItem>),
+    /// Updates chat and discussion download indicators after a disk budget change.
+    RefreshCachedFiles,
     /// Clears cached downloaded media blobs.
     ClearCache,
     /// Saves or clears text for the original forum topic even after navigation.

@@ -606,7 +606,7 @@ pub(super) fn clear(c: &mut TelegramClient) -> Result<(), crate::error::ClientEr
     restore::save(c);
     c.mark_dirty_slices(DirtySlices::DOWNLOADS);
     if let Some(cache) = &c.media_cache {
-        cache.clear();
+        cache.clear_unretained();
     }
     let comments = c.discussion.iter_mut().flat_map(|open| {
         let view = Arc::make_mut(&mut open.view);
@@ -737,11 +737,38 @@ pub(super) fn exportable(
     message.attachment.as_ref()
 }
 
-/// Opens the cache of media files after the folder of the application is known.
-pub(super) fn cache() -> Option<MediaCache> {
-    storage::open_media_cache()
-        .inspect_err(|error| log::warn!("media files cannot stay on this device: {error}"))
-        .ok()
+// Recheck the current targets after a background eviction. An intervening edit
+// or new download may have replaced the target from the original scan.
+pub(super) fn refresh_cached(c: &mut TelegramClient) {
+    let Some(cache) = &c.media_cache else { return };
+    let queued = queued_documents(c);
+    let targets = &c.pending_doc_downloads;
+    let reconcile = |owner: i64, rows: &mut [ChatMessage]| {
+        for message in rows {
+            if !unsent(message)
+                && has_file_here(message)
+                && let Some(document) = targets.get(&(owner, message.id)).and_then(DocumentId::of)
+                && !queued.contains(&document)
+                && !cache.contains(&document.uri())
+            {
+                set_state(message, FileState::Remote);
+            }
+        }
+    };
+    for (&owner, rows) in &mut c.messages {
+        reconcile(owner, rows);
+    }
+    if let Some(open) = &mut c.discussion {
+        let view = Arc::make_mut(&mut open.view);
+        let root = view
+            .root_chat
+            .unwrap_or(ChatId::Channel(view.target.channel_id));
+        reconcile(root.stable_key(), &mut view.root_messages);
+        if let Some(group) = view.group_chat {
+            reconcile(group.stable_key(), &mut view.messages);
+        }
+    }
+    c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION));
 }
 
 // A post and its copy in the comments are two messages with one document.

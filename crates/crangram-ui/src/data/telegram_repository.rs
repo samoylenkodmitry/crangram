@@ -8,7 +8,10 @@ use crangram_client::{
     DialogSnoozeDeadline, DirectorySearch, Discussion, EffectsDiceEmojiState, EphemeralMediaViewer,
     FolderEditorState, FolderRule, MessageReactionsListView, NotifySettingsState,
     ReactionCatalogView, ReportFlow, ScheduledOutbox, ScheduledSend, TelegramClient,
-    client::{DispatchFeedback, storage_usage::StorageUsage},
+    client::{
+        DispatchFeedback,
+        storage_usage::{FileCacheLimit, StorageUsage},
+    },
     model::{
         AccountProfile, ActiveSessionSummary, AppSnapshot, AuthStage, ChatId, ChatInfoView,
         ChatMessage, ClientCommand, ConnectionStatus, ContactSummary, DialogSummary, DirtySlices,
@@ -1405,7 +1408,10 @@ impl TelegramRepository {
         self.inner.calendar.as_state_flow()
     }
 
-    pub(crate) async fn storage_usage(&self) -> Option<Arc<StorageUsage>> {
+    pub(crate) async fn storage_usage(
+        &self,
+        limit: Option<FileCacheLimit>,
+    ) -> Option<Arc<StorageUsage>> {
         let scan = self
             .inner
             .client
@@ -1413,15 +1419,22 @@ impl TelegramRepository {
             .as_ref()
             .map(TelegramClient::storage_scan);
         #[cfg(feature = "preview")]
-        if scan.is_none() {
+        if scan.is_none() && limit.is_none() {
             return self.observer.storage.as_ref().map(StateFlow::value);
         }
         let scan = scan?;
-        coroflow::with_context(&coroflow::Dispatchers::io(), async move {
-            Arc::new(scan.measure())
+        let report = coroflow::with_context(&coroflow::Dispatchers::io(), async move {
+            match limit {
+                Some(limit) => scan.apply_file_limit(limit).ok().map(Arc::new),
+                None => Some(Arc::new(scan.measure())),
+            }
         })
         .await
-        .ok()
+        .ok()??;
+        if limit.is_some() {
+            self.dispatch(ClientCommand::RefreshCachedFiles);
+        }
+        Some(report)
     }
 
     pub(crate) fn downloads(&self) -> StateFlow<Arc<[FileProgress]>> {

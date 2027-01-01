@@ -1,6 +1,7 @@
 //! Local media by chat and type.
 
 mod browser;
+mod file_limit;
 
 use std::sync::Arc;
 
@@ -46,6 +47,16 @@ pub(super) fn StorageDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
                 if !browser.selected.is_empty() {
                     return;
                 }
+                if let Some(files) = browser.report.files {
+                    file_limit::Controls(files, vm, palette);
+                    return;
+                }
+            }
+            StorageState::Limit { browser, failed } => {
+                if let Some(files) = browser.report.files {
+                    file_limit::Editor(files, *failed, vm, palette);
+                }
+                return;
             }
             StorageState::Review(browser) => {
                 browser::ConfirmRemoval(browser, vm, palette);

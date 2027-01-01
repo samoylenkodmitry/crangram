@@ -727,6 +727,10 @@ fn storage_reports_refresh_on_request_without_clearing_any_media() {
         shared_bytes: 1024,
         other_bytes: 512,
         unsent_bytes: 512,
+        files: Some(crangram_client::client::storage_usage::FileCacheUsage {
+            limit: crangram_client::storage::FileCacheLimit::default(),
+            used_bytes: 3 * 1024,
+        }),
         ..StorageUsage::default()
     }));
     let time = Rc::new(TestScheduler::new());
@@ -753,6 +757,12 @@ fn storage_reports_refresh_on_request_without_clearing_any_media() {
     ] {
         robot.find_by_text(label).assert_exists();
     }
+    assert!(robot.find_by_tag("storage-file-limit").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("storage-limit-mib").assert_exists();
+    assert!(robot.find_by_tag("storage-limit-cancel").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Field notes").assert_exists();
     usage.set(Arc::new(StorageUsage {
         incomplete: true,
         ..StorageUsage::default()

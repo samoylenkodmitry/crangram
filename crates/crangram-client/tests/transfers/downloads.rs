@@ -1069,6 +1069,32 @@ fn restart_rejects_a_replacement_file_even_if_its_size_matches() {
 }
 
 #[test]
+fn shrinking_the_cache_preserves_interrupted_ranges_until_cancellation() {
+    use crangram_client::storage::FileCacheLimit;
+    let size = (8 << 20) + 5;
+    let (mut app, _) = interrupted_save(size, film_message(size));
+    let before = app.client.storage_scan().measure().queued_bytes;
+    let limit = FileCacheLimit::from_mib(1).expect("small cache");
+    assert!(before > limit.bytes());
+    let resized = app
+        .client
+        .storage_scan()
+        .apply_file_limit(limit)
+        .expect("save limit");
+    assert_eq!(resized.queued_bytes, before);
+    app.client = TelegramClient::new();
+    let restored = app.client.storage_scan().measure();
+    assert_eq!(restored.files.expect("file cache").limit, limit);
+    assert_eq!(restored.queued_bytes, before);
+    assert!(app.client.snapshot_ref().downloads[0].percent > 0);
+    app.client
+        .dispatch(queue_action(i64::from(FILM), DownloadAction::Cancel));
+    app.client = TelegramClient::new();
+    assert!(app.client.snapshot_ref().downloads.is_empty());
+    assert_eq!(app.client.storage_scan().measure().total_bytes(), 0);
+}
+
+#[test]
 fn restart_after_cancel_or_cache_clear_does_not_resurrect_a_file() {
     for action in [
         queue_action(i64::from(FILM), DownloadAction::Cancel),
