@@ -381,6 +381,12 @@ impl SettingsViewModel {
     }
 
     pub(crate) fn on_overview(&self) {
+        if self.page.value() == super::SettingsPage::StarsSubscriptions
+            && let Some(review) = self.account_details().value().subscription_review
+            && review.phase == crangram_client::SubscriptionPhase::Review
+        {
+            self.on_subscription(crangram_client::SubscriptionIntent::Cancel(review.key));
+        }
         self.page.set(super::SettingsPage::Overview);
     }
 
@@ -526,6 +532,13 @@ impl SettingsViewModel {
     pub(crate) fn on_open_stars_subscriptions(&self) {
         self.page.set(super::SettingsPage::StarsSubscriptions);
         self.on_load_stars_history(crangram_client::StarsPage::Latest);
+    }
+
+    pub(crate) fn on_subscription(&self, intent: crangram_client::SubscriptionIntent) {
+        if self.page.value() == super::SettingsPage::StarsSubscriptions {
+            self.telegram
+                .dispatch(ClientCommand::ManageSubscription(intent));
+        }
     }
 
     pub(crate) fn on_load_stars_history(&self, page: crangram_client::StarsPage) {

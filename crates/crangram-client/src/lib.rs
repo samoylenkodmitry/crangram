@@ -256,7 +256,8 @@ pub use profile_gifts::{GiftCollection, ProfileGift, ProfileGiftKey, ProfileGift
 mod stars_history;
 pub use stars_history::{
     StarSubscription, StarTransaction, StarTransferStatus, StarsHistory, StarsList, StarsPage,
-    StarsSubscriptions, SubscriptionStatus,
+    StarsSubscriptions, SubscriptionAction, SubscriptionIntent, SubscriptionPhase,
+    SubscriptionReview, SubscriptionStatus,
 };
 mod account_limits;
 mod stars_balance;

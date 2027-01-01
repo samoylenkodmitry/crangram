@@ -1,4 +1,4 @@
-//! Read-only transactions and recurring payments for My Stars.
+//! Transactions and recurring payments for My Stars.
 use std::{
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
@@ -6,6 +6,7 @@ use std::{
 
 use crangram_client::{
     SearchPhase, StarSubscription, StarTransaction, StarTransferStatus, StarsList, StarsPage,
+    SubscriptionAction, SubscriptionIntent, SubscriptionPhase, SubscriptionReview,
     SubscriptionStatus,
 };
 use cranpose::{
@@ -47,7 +48,13 @@ fn row_key(value: impl Hash) -> u64 {
 #[composable]
 pub(super) fn SubscriptionsDialog(vm: Handle<SettingsViewModel>, palette: CrangramPalette) {
     let details = vm.get().account_details().collectAsStateWithLifecycle();
-    let list = details.read(|profile| profile.stars_subscriptions.clone());
+    let (list, review) = details.read(|profile| {
+        (
+            profile.stars_subscriptions.clone(),
+            profile.subscription_review.clone(),
+        )
+    });
+    let ready = list.phase == SearchPhase::Ready;
     ActivityList(
         list,
         "Stars subscriptions",
@@ -55,7 +62,12 @@ pub(super) fn SubscriptionsDialog(vm: Handle<SettingsViewModel>, palette: Crangr
         vm,
         palette,
         |row| row_key(&row.id),
-        SubscriptionRow,
+        move |entry, palette| {
+            SubscriptionRow(entry, palette);
+            if ready {
+                SubscriptionControls(entry, review.as_ref(), vm, palette);
+            }
+        },
     );
 }
 
@@ -67,11 +79,12 @@ fn ActivityList<T: Clone + PartialEq + 'static>(
     vm: Handle<SettingsViewModel>,
     palette: CrangramPalette,
     key_for: fn(&T) -> u64,
-    draw: fn(&T, CrangramPalette),
+    draw: impl Fn(&T, CrangramPalette) + Clone + 'static,
 ) {
     let scroll = rememberLazyListState();
     super::AccountPage(title, "stars-history-back", vm, palette, move || {
         let entries = Arc::clone(&history.entries);
+        let draw = draw.clone();
         let empty = entries.is_empty();
         if !empty {
             LazyColumn(
@@ -85,6 +98,7 @@ fn ActivityList<T: Clone + PartialEq + 'static>(
                 LazyColumnSpec::new(),
                 move |scope| {
                     let rows = Arc::clone(&entries);
+                    let draw = draw.clone();
                     let keys = Arc::clone(&entries);
                     scope.items(
                         LazyItems::new(rows.len()).key(move |i| key_for(&keys[i])),
@@ -204,6 +218,124 @@ fn ActivityRow(
                 Modifier::empty(),
                 text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
             );
+        },
+    );
+}
+
+#[composable]
+fn SubscriptionControls(
+    entry: &StarSubscription,
+    review: Option<&SubscriptionReview>,
+    vm: Handle<SettingsViewModel>,
+    palette: CrangramPalette,
+) {
+    use SubscriptionAction::{Rejoin, Resume, Stop};
+    let Some(review) = review else {
+        for (action, label, tag) in [
+            (Stop, "Stop renewal", "stop-renewal"),
+            (Resume, "Resume renewal", "resume-renewal"),
+            (Rejoin, "Rejoin channel", "rejoin-channel"),
+        ] {
+            if entry.allows(action) {
+                let revision = entry.revision;
+                let id = entry.id.clone();
+                PillButton(
+                    label.into(),
+                    palette.surface,
+                    palette.accent_text,
+                    Modifier::empty().fill_max_width().test_tag(tag),
+                    move || {
+                        vm.get().on_subscription(SubscriptionIntent::Review {
+                            id: id.clone(),
+                            revision,
+                            action,
+                        });
+                    },
+                );
+            }
+        }
+        return;
+    };
+    if review.id != entry.id || review.revision != entry.revision {
+        return;
+    }
+    match review.phase {
+        SubscriptionPhase::Sending => {
+            Text(
+                "Waiting for Telegram…",
+                Modifier::empty().test_tag("subscription-change-pending"),
+                text_style(14.0, FontWeight::MEDIUM, palette.text_secondary),
+            );
+            return;
+        }
+        SubscriptionPhase::Unconfirmed => {
+            Text(
+                "Telegram did not confirm the change. Refresh subscriptions before trying again.",
+                Modifier::empty().test_tag("subscription-change-uncertain"),
+                text_style(14.0, FontWeight::MEDIUM, palette.danger_red),
+            );
+            PillButton(
+                "Refresh now".into(),
+                palette.surface,
+                palette.accent_text,
+                Modifier::empty()
+                    .fill_max_width()
+                    .test_tag("subscription-change-refresh"),
+                move || {
+                    vm.get().on_load_stars_history(StarsPage::Latest);
+                },
+            );
+            return;
+        }
+        SubscriptionPhase::Review => {}
+    }
+    let (question, label) = match review.action {
+        Stop => (
+            format!(
+                "Stop renewal? Access continues until {}.",
+                crate::schedule_picker::delivery_label(entry.until_date)
+            ),
+            "Stop renewal",
+        ),
+        Resume => (
+            format!(
+                "Resume automatic payments of {} {}?",
+                entry.amount,
+                crate::presentation::billing_interval(entry.period)
+            ),
+            "Resume renewal",
+        ),
+        Rejoin => (
+            "Rejoin for the rest of this paid period? Your renewal setting stays the same.".into(),
+            "Rejoin channel",
+        ),
+    };
+    let key = review.key;
+    Text(
+        question,
+        Modifier::empty().test_tag("subscription-change-terms"),
+        text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+    );
+    PillButton(
+        label.into(),
+        palette.accent,
+        palette.text_on_accent,
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("subscription-change-confirm"),
+        move || {
+            vm.get().on_subscription(SubscriptionIntent::Confirm(key));
+        },
+    );
+    PillButton(
+        "Cancel".into(),
+        palette.surface,
+        palette.accent_text,
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("subscription-change-cancel"),
+        move || {
+            vm.get().on_subscription(SubscriptionIntent::Cancel(key));
         },
     );
 }

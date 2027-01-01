@@ -46,6 +46,10 @@ pub struct StarTransaction {
 /// One recurring payment in the account's Stars subscription list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StarSubscription {
+    /// Identity of the server page that supplied these terms.
+    pub revision: u64,
+    /// Channel access can be restored even when the next renewal was canceled.
+    pub can_rejoin: bool,
     /// Opaque subscription identifier.
     pub id: String,
     /// Bot or channel billing the user.
@@ -101,5 +105,78 @@ impl<T> Default for StarsList<T> {
 /// Read-only Stars transactions.
 pub type StarsHistory = StarsList<StarTransaction>;
 
-/// Read-only Stars subscriptions. The two lists have independent cursors.
+/// Current Stars subscriptions. The two lists have independent cursors.
 pub type StarsSubscriptions = StarsList<StarSubscription>;
+
+/// Change to an existing Stars subscription. No action authorizes an invoice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubscriptionAction {
+    /// Turn off the next automatic charge.
+    Stop,
+    /// Reinstate automatic renewal within a paid period.
+    Resume,
+    /// Restore access without changing renewal.
+    Rejoin,
+}
+
+impl StarSubscription {
+    /// Whether the current paid period allows this action.
+    #[must_use]
+    pub fn allows(&self, action: SubscriptionAction) -> bool {
+        if f64::from(self.until_date) <= cranpose_services::unix_time_secs() {
+            return false;
+        }
+        match action {
+            SubscriptionAction::Rejoin => self.can_rejoin,
+            SubscriptionAction::Stop => matches!(
+                self.status,
+                SubscriptionStatus::Renewing | SubscriptionStatus::CanRejoin
+            ),
+            SubscriptionAction::Resume => self.status == SubscriptionStatus::Canceled,
+        }
+    }
+}
+
+/// A decision about one subscription row in My Stars.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SubscriptionIntent {
+    /// Select an action on an unchanged row.
+    Review {
+        /// Subscription ID assigned by Telegram.
+        id: String,
+        /// Identity of the row when shown.
+        revision: u64,
+        /// Requested change.
+        action: SubscriptionAction,
+    },
+    /// Dismiss the current review.
+    Cancel(i64),
+    /// Confirm one review.
+    Confirm(i64),
+}
+
+/// Review or request attached to a subscription in My Stars.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubscriptionReview {
+    /// One-time key for the displayed review.
+    pub key: i64,
+    /// Subscription ID returned by Telegram.
+    pub id: String,
+    /// Revision of the displayed terms.
+    pub revision: u64,
+    /// Exact action requested by the subscriber.
+    pub action: SubscriptionAction,
+    /// Progress of this change.
+    pub phase: SubscriptionPhase,
+}
+
+/// Result of a change request stays separate from loading the subscription list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SubscriptionPhase {
+    /// Awaiting confirmation.
+    Review,
+    /// Awaiting the server reply.
+    Sending,
+    /// A fresh list is required before retrying.
+    Unconfirmed,
+}

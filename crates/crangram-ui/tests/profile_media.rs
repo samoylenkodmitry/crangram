@@ -388,6 +388,8 @@ fn subscriptions_keep_the_billing_period_and_retry_only_the_failed_page() {
     let mut snap = settings_snapshot(ProfileMediaState::default());
     let list = &mut snap.self_extended_profile.stars_subscriptions;
     list.entries = std::sync::Arc::new(vec![StarSubscription {
+        revision: 1,
+        can_rejoin: false,
         id: "weekly".into(),
         title: Some("Book club".into()),
         source: "Library".into(),
@@ -1529,4 +1531,91 @@ fn business_access_edits_start_from_the_current_grant_and_require_review() {
     robot.wait_for_motion();
     assert!(!robot.find_by_tag("bot-grant-dialog").exists());
     assert_eq!(writes.borrow().len(), 1);
+}
+
+#[test]
+fn my_stars_reviews_the_price_before_resuming_and_keeps_rejoining_separate() {
+    use coroflow::MutableStateFlow;
+    use crangram_client::{
+        StarAmount, StarSubscription, SubscriptionAction as Action, SubscriptionIntent as Intent,
+        SubscriptionPhase, SubscriptionReview, SubscriptionStatus,
+    };
+    let mut snap = settings_snapshot(ProfileMediaState::default());
+    let list = &mut snap.self_extended_profile.stars_subscriptions;
+    list.entries = std::sync::Arc::new(vec![StarSubscription {
+        revision: 42,
+        id: "library".into(),
+        source: "Library".into(),
+        title: Some("Book club".into()),
+        amount: StarAmount::from_parts(75, 0).expect("fee"),
+        period: std::time::Duration::from_secs(604_800),
+        until_date: i32::MAX,
+        status: SubscriptionStatus::Canceled,
+        can_rejoin: true,
+    }]);
+    let sent = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&sent);
+    let updates = MutableStateFlow::new(snap.clone());
+    let actions = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::ManageSubscription(intent) = cmd {
+            sink.borrow_mut().push(intent);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), actions, None);
+    for tag in [
+        "open-settings-btn",
+        "settings-stars-balance",
+        "settings-stars-subscriptions",
+    ] {
+        assert!(robot.find_by_tag(tag).click());
+        robot.wait_for_motion();
+    }
+    robot.find_by_tag("rejoin-channel").assert_exists();
+    assert!(!robot.find_by_tag("stop-renewal").exists());
+    assert!(robot.find_by_tag("resume-renewal").click());
+    robot.wait_for_motion();
+    let request = Intent::Review {
+        id: "library".into(),
+        revision: 42,
+        action: Action::Resume,
+    };
+    assert_eq!(sent.borrow().as_slice(), std::slice::from_ref(&request));
+    let review = SubscriptionReview {
+        id: "library".into(),
+        revision: 42,
+        key: 9,
+        action: Action::Resume,
+        phase: SubscriptionPhase::Review,
+    };
+    snap.self_extended_profile.subscription_review = Some(review.clone());
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    robot
+        .find_by_text("Resume automatic payments of 75 Stars every 7 days?")
+        .assert_exists();
+    assert!(robot.find_by_tag("subscription-change-cancel").click());
+    robot.wait_for_motion();
+    assert_eq!(sent.borrow().last(), Some(&Intent::Cancel(9)));
+    snap.self_extended_profile.subscription_review = Some(SubscriptionReview {
+        key: 10,
+        action: Action::Rejoin,
+        ..review
+    });
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("subscription-change-confirm").click());
+    robot.wait_for_motion();
+    assert_eq!(sent.borrow().last(), Some(&Intent::Confirm(10)));
+    snap.self_extended_profile
+        .subscription_review
+        .as_mut()
+        .expect("review")
+        .phase = SubscriptionPhase::Sending;
+    updates.set(snap);
+    robot.wait_for_motion();
+    robot
+        .find_by_tag("subscription-change-pending")
+        .assert_exists();
+    assert!(!robot.find_by_tag("subscription-change-confirm").exists());
 }
