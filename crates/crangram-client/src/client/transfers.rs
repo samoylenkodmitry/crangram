@@ -556,40 +556,34 @@ pub(crate) fn enqueue_replace_message_media(
     c.mark_dirty_slices(DirtySlices::BANNER);
 }
 
-pub(crate) fn enqueue_voice_upload(
-    c: &mut TelegramClient,
-    chat: ChatId,
-    encoded: crangram_voip::audio::VoiceNoteEncoded,
-) {
-    let reply = UploadReplyOptions::active(c, chat);
-    enqueue_voice_upload_with_reply(c, chat, encoded, reply);
-}
-
-pub(crate) fn enqueue_voice_upload_with_reply(
+pub(super) fn enqueue_voice_upload_with_reply(
     c: &mut TelegramClient,
     chat: ChatId,
     encoded: crangram_voip::audio::VoiceNoteEncoded,
     reply: UploadReplyOptions,
-) {
+) -> bool {
     let random_id = random_i64();
-    let waveform_bars = extract_waveform_bars(&encoded.waveform, 32);
-    let local_attachment = MessageAttachment::VoiceNote {
-        duration_secs: encoded.duration_secs,
-        waveform: waveform_bars,
-        playing: false,
-        progress: 0.0,
-        ogg_bytes: Some(SharedBytes::from(encoded.ogg_bytes.clone())),
+    let Some(visibility) = reply.stage(c, chat, random_id) else {
+        return false;
     };
-    push_optimistic_media(
-        c,
-        chat,
-        random_id,
-        local_attachment,
-        String::new(),
-        &encoded.ogg_bytes,
-        &reply,
-    );
-
+    if visibility == UploadVisibility::Live {
+        let local_attachment = MessageAttachment::VoiceNote {
+            duration_secs: encoded.duration_secs,
+            waveform: extract_waveform_bars(&encoded.waveform, 32),
+            playing: false,
+            progress: 0.0,
+            ogg_bytes: Some(SharedBytes::from(encoded.ogg_bytes.clone())),
+        };
+        push_optimistic_media(
+            c,
+            chat,
+            random_id,
+            local_attachment,
+            String::new(),
+            &encoded.ogg_bytes,
+            &reply,
+        );
+    }
     let payload = match chat {
         ChatId::Secret(chat_id) => UploadPayload::SecretVoice {
             chat_id,
@@ -614,7 +608,9 @@ pub(crate) fn enqueue_voice_upload_with_reply(
     }) {
         mark_upload_failed(c, chat, random_id);
         c.status_banner = Some(err.to_string());
+        return false;
     }
+    true
 }
 
 pub(super) fn push_optimistic_media(

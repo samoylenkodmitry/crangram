@@ -8,7 +8,6 @@ use crangram_tl::{
     TlDeserialize, TlFunction,
     api::{enums, functions, types},
 };
-use crangram_voip::audio::OPUS_SAMPLE_RATE;
 use cranpose_services::unix_time_secs;
 
 use super::{
@@ -20,7 +19,6 @@ use crate::{
     ChatId, ChatMessage, DirtySlices, Discussion, DiscussionAction, DiscussionStatus,
     DiscussionTarget, MessageAttachment, MessageReaction, PageSpan, PostComments, Posting,
     SharedBytes, TextSpan,
-    media::encode_ogg_voice,
     updates::{build_poll_attachment, expand_stripped_jpeg, message_preview, pending_webpage_id},
 };
 
@@ -108,6 +106,7 @@ fn selection(action: &DiscussionAction) -> (Option<i64>, Option<&crate::MessageQ
             return (*reply_to_id, None);
         }
         DiscussionAction::OpenAlbum { reply }
+        | DiscussionAction::SendVoiceWithOptions(crate::AttachmentOptions { reply, .. })
         | DiscussionAction::SendAttachment {
             options: crate::AttachmentOptions { reply, .. },
             ..
@@ -137,7 +136,11 @@ pub(super) fn dispatch(
     {
         return DispatchFeedback::KeepDraft;
     }
+    let voice = matches!(action, DiscussionAction::SendVoiceWithOptions(_));
     handle(c, target, action);
+    if voice && c.voice_recorder.phase.is_active() {
+        return DispatchFeedback::KeepDraft;
+    }
     if text
         && !c
             .discussion
@@ -313,40 +316,18 @@ fn handle(c: &mut TelegramClient, target: DiscussionTarget, action: DiscussionAc
             super::voice_recorder::enqueue_round_video(c, endpoint.group_chat(), *video, reply);
         }
         DiscussionAction::SendVoice { reply_to_id } if endpoint.posting == Posting::Allowed => {
-            let Some(pcm) = super::voice_recorder::take_recorded_pcm(c) else {
-                return;
+            let options = crate::AttachmentOptions {
+                delivery: crate::SendDeliveryMode::Normal,
+                kind: crate::AttachmentKind::Media,
+                reply: reply_to_id.map(|message_id| crate::AttachmentReply {
+                    message_id,
+                    quote: None,
+                }),
             };
-            if pcm.is_empty() {
-                c.mark_dirty_slices(DirtySlices::RECORDING);
-                return;
-            }
-            match encode_ogg_voice(&pcm, OPUS_SAMPLE_RATE as f32) {
-                Ok(encoded) => {
-                    let reply = transfers::UploadReplyOptions::new(
-                        c,
-                        crate::AttachmentOptions {
-                            delivery: crate::SendDeliveryMode::Normal,
-                            kind: crate::AttachmentKind::Media,
-                            reply: reply_to_id.map(|message_id| crate::AttachmentReply {
-                                message_id,
-                                quote: None,
-                            }),
-                        },
-                        |id| endpoint.upload_reply_ids(id),
-                    );
-                    transfers::enqueue_voice_upload_with_reply(
-                        c,
-                        endpoint.group_chat(),
-                        encoded,
-                        reply,
-                    );
-                }
-                Err(err) => {
-                    c.status_banner = Some(err.to_string());
-                    c.mark_dirty_slices(DirtySlices::BANNER);
-                }
-            }
-            c.mark_dirty_slices(DirtySlices::RECORDING.union(DirtySlices::DISCUSSION));
+            voice_comment(c, endpoint, options);
+        }
+        DiscussionAction::SendVoiceWithOptions(options) if endpoint.posting == Posting::Allowed => {
+            voice_comment(c, endpoint, options);
         }
         DiscussionAction::SendExistingDocument {
             doc_id,
@@ -372,6 +353,19 @@ fn handle(c: &mut TelegramClient, target: DiscussionTarget, action: DiscussionAc
         }
         _ => {}
     }
+}
+
+fn voice_comment(
+    c: &mut TelegramClient,
+    endpoint: DiscussionPeer,
+    options: crate::AttachmentOptions,
+) {
+    if options.delivery.schedule_date().is_some() {
+        fail(c, "Choose immediate delivery for a voice comment.".into());
+        return;
+    }
+    let reply = transfers::UploadReplyOptions::new(c, options, |id| endpoint.upload_reply_ids(id));
+    super::voice_recorder::upload(c, endpoint.group_chat(), reply);
 }
 
 fn open(c: &mut TelegramClient, target: DiscussionTarget) {

@@ -4,6 +4,7 @@ mod draft_review;
 pub(crate) mod interrupted_edit;
 mod saved_sheet;
 mod unconfirmed_message;
+mod voice_delivery;
 
 use std::{
     borrow::Cow,
@@ -6080,6 +6081,15 @@ fn RecordingBar(
         .bot_chat()
         .collectAsStateWithLifecycle()
         .read(|state| state.is_bot_chat);
+    let delivery = vm.get().delivery_mode().collectAsStateWithLifecycle().get();
+    let expiry = vm.get().voice_expiry().collectAsStateWithLifecycle().get();
+    let composer = vm.get().composer_mode().collectAsStateWithLifecycle().get();
+    let editing = matches!(composer, ComposerMode::Edit { .. });
+    let private_option = chat_id.is_other_user(owner)
+        && !is_bot
+        && !vm.get().is_comment_thread()
+        && delivery == SendDeliveryMode::Normal
+        && matches!(composer, ComposerMode::Normal);
     let vr = recording.voice_recorder;
     let phase = vr.phase;
     if phase == crangram_client::VoiceRecordingPhase::Recording {
@@ -6224,6 +6234,19 @@ fn RecordingBar(
                     trim_start, trim_end, total_secs, secs, palette, vm,
                 );
             }
+            if phase == crangram_client::VoiceRecordingPhase::Paused
+                && has_audio
+                && !expiry.is_ephemeral()
+                && !chat_id.is_secret()
+                && !editing
+            {
+                voice_delivery::VoiceDelivery(
+                    delivery,
+                    chat_id.is_saved_messages(owner),
+                    palette,
+                    vm,
+                );
+            }
             FlowRow(
                 Modifier::empty().fill_max_width(),
                 FlowSpec::new()
@@ -6262,10 +6285,9 @@ fn RecordingBar(
                             move || vm.get().on_toggle_voice_recording_preview(),
                         );
                     }
-                    if chat_id.is_other_user(owner) && !is_bot {
-                        let eph_mode = vm.get().voice_expiry().collectAsStateWithLifecycle().get();
+                    if private_option || expiry.is_ephemeral() {
                         crate::ephemeral_media_view::EphemeralVoiceTogglePill(
-                            eph_mode,
+                            expiry,
                             palette,
                             Callback::new(move || vm.get().on_toggle_ephemeral_voice_mode()),
                         );
@@ -6278,7 +6300,9 @@ fn RecordingBar(
                         move || vm.get().on_cancel_voice_recording(),
                     );
                     Box(
-                        Modifier::empty().test_tag("voice-record-send-btn"),
+                        Modifier::empty()
+                            .test_tag("voice-record-send-btn")
+                            .content_description(voice_delivery::send_label(delivery, expiry)),
                         BoxSpec::new(),
                         move || {
                             AccentIconButton(

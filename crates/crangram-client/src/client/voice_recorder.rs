@@ -364,23 +364,54 @@ pub(crate) fn take_recorded_pcm(c: &mut TelegramClient) -> Option<Vec<f32>> {
     Some(pcm[bounds].to_vec())
 }
 
-pub(crate) fn handle_stop_and_send(c: &mut TelegramClient, chat: ChatId) {
-    let Some(pcm) = take_recorded_pcm(c) else {
-        return;
-    };
-    if pcm.is_empty() {
-        c.mark_dirty();
+pub(super) fn send(
+    c: &mut TelegramClient,
+    target: super::DraftTarget,
+    reply: Option<crate::DraftReply>,
+    delivery: crate::SendDeliveryMode,
+) {
+    if !c.voice_recorder.phase.is_active() {
         return;
     }
-    let encoded = match encode_ogg_voice(&pcm, OPUS_SAMPLE_RATE as f32) {
-        Ok(enc) => enc,
-        Err(err) => {
-            c.status_banner = Some(err.to_string());
-            c.mark_dirty();
-            return;
+    if !target.is_active(c) {
+        c.status_banner =
+            Some("The conversation changed. Check the destination of this recording.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    let choice = super::transfers::UploadChoice::from_draft(reply, AttachmentKind::Media, delivery);
+    match choice.prepare(c, target) {
+        Ok(options) => upload(c, target.chat, options),
+        Err(reason) => {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
         }
-    };
-    super::transfers::enqueue_voice_upload(c, chat, encoded);
+    }
+}
+
+pub(super) fn upload(c: &mut TelegramClient, chat: ChatId, reply: UploadReplyOptions) {
+    if !c.voice_recorder.phase.is_active() {
+        return;
+    }
+    let bounds = trimmed_pcm_bounds(
+        c.recording_pcm.len(),
+        c.voice_recorder.trim_start,
+        c.voice_recorder.trim_end,
+    );
+    if bounds.is_empty() {
+        c.status_banner = Some("Record audio before sending a voice note.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    // Keep the original samples and trim handles until the upload queue accepts the note.
+    match encode_ogg_voice(&c.recording_pcm[bounds], OPUS_SAMPLE_RATE as f32) {
+        Ok(encoded) => {
+            if super::transfers::enqueue_voice_upload_with_reply(c, chat, encoded, reply) {
+                clear_state(c);
+            }
+        }
+        Err(error) => c.status_banner = Some(error.to_string()),
+    }
     c.mark_dirty();
 }
 

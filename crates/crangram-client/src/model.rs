@@ -3169,6 +3169,15 @@ pub enum ClientCommand {
         /// Target chat.
         chat: ChatId,
     },
+    /// Sends the microphone recording with the composer's delivery and reply choices.
+    SendVoiceRecording {
+        /// Chat and topic selected when the user pressed Send.
+        target: crate::client::DraftTarget,
+        /// A full reply, a selected excerpt or a quote from another chat.
+        reply: Option<crate::DraftReply>,
+        /// Silent, scheduled or regular delivery.
+        delivery: SendDeliveryMode,
+    },
     /// Cancels an active voice-note recording.
     CancelVoiceRecording,
     /// Locks hands-free voice-note recording (`M14`).

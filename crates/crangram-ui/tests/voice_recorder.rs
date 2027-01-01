@@ -147,6 +147,42 @@ fn voice_recording_bar_exposes_lock_pause_resume_preview_seek_and_discard() {
 }
 
 #[test]
+fn a_paused_recording_uses_the_picked_time_and_never_sends_on_picker_confirmation() {
+    let mut snap = conversation();
+    snap.recording_voice = true;
+    snap.voice_recorder.phase = VoiceRecordingPhase::Paused;
+    snap.voice_recorder.has_audio = true;
+    snap.voice_recorder.locked = true;
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.set_viewport(390, 844);
+    robot.wait_for_motion();
+    for tag in [
+        "voice-record-schedule-btn",
+        "schedule-next",
+        "schedule-apply",
+    ] {
+        assert!(robot.find_by_tag(tag).click(), "{tag}");
+        robot.wait_for_motion();
+    }
+    robot
+        .find_by_tag("composer-scheduled-banner")
+        .assert_exists();
+    assert!(!robot.find_by_tag("voice-ephemeral-toggle").exists());
+    assert!(!commands.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::StopAndSendVoiceRecording { .. } | ClientCommand::SendVoiceRecording { .. }
+    )));
+    assert!(robot.find_by_tag("voice-record-send-btn").click());
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::SendVoiceRecording {target, delivery: crangram_client::SendDeliveryMode::Scheduled(at), ..}
+            if target.chat == CHAT && i64::from(*at) > crangram_client::schedule_now()
+    )));
+}
+
+#[test]
 fn attach_menu_picks_and_dispatches_round_video_note() {
     set_platform_file_picker(Rc::new(RoundVideoPicker));
     let _guard = PickerGuard;

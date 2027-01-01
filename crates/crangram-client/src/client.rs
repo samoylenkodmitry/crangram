@@ -226,7 +226,7 @@ const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub enum DispatchFeedback {
     /// The command follows its usual completion path.
     Handled,
-    /// Telegram could not accept a text request locally. Preserve the editor and reply context.
+    /// The client rejected a local request. Preserve the draft and reply context.
     KeepDraft,
 }
 
@@ -2413,6 +2413,20 @@ impl TelegramClient {
     pub fn dispatch_with_feedback(&mut self, cmd: ClientCommand) -> DispatchFeedback {
         // A command can create, cancel or shorten the current wait.
         let _ = self.wake.try_send(());
+        // End capture even when a changed destination or permission rejects the send.
+        if matches!(
+            &cmd,
+            ClientCommand::StopAndSendVoiceRecording { .. }
+                | ClientCommand::StopAndSendEphemeralVoiceRecording { .. }
+                | ClientCommand::SendVoiceRecording { .. }
+                | ClientCommand::Discussion(
+                    _,
+                    crate::DiscussionAction::SendVoice { .. }
+                        | crate::DiscussionAction::SendVoiceWithOptions(_)
+                )
+        ) {
+            voice_recorder::handle_pause(self);
+        }
         if contact_policy::reject_extra_send(self, &cmd) {
             return DispatchFeedback::KeepDraft;
         }
@@ -2845,7 +2859,18 @@ impl TelegramClient {
             }
             ClientCommand::StartVoiceRecording => voice_recorder::handle_start(self),
             ClientCommand::StopAndSendVoiceRecording { chat } => {
-                voice_recorder::handle_stop_and_send(self, chat);
+                let target = DraftTarget::active(self, chat);
+                voice_recorder::send(self, target, None, crate::SendDeliveryMode::Normal);
+            }
+            ClientCommand::SendVoiceRecording {
+                target,
+                reply,
+                delivery,
+            } => {
+                voice_recorder::send(self, target, reply, delivery);
+                if self.voice_recorder.phase.is_active() {
+                    return DispatchFeedback::KeepDraft;
+                }
             }
             ClientCommand::CancelVoiceRecording => voice_recorder::handle_cancel(self),
             ClientCommand::LockVoiceRecording => voice_recorder::handle_lock(self),

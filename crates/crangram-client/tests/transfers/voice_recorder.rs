@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use crangram_client::{
-    ClientCommand, RoundVideoUpload, VoiceRecordingPhase,
+    ClientCommand, RoundVideoUpload, SendDeliveryMode, VoiceRecordingPhase,
     client::DraftTarget,
     model::{ChatId, MessageAttachment},
 };
@@ -205,7 +205,7 @@ fn voice_recording_supports_lock_pause_resume_preview_seek_discard_and_send() {
     let _audio_guard = AudioGuard(cranpose_services::current_lifecycle_state());
     cranpose_services::dispatch_lifecycle_state(cranpose_services::LifecycleState::Resumed);
 
-    let sent_voice = Arc::new(Mutex::new(Option::<(bool, i32)>::None));
+    let sent_voice = Arc::new(Mutex::new(None));
     let sent_c = Arc::clone(&sent_voice);
     let mut app = SignedIn::new(move |body| {
         if let Ok(req) = GetDialogs::from_bytes(body) {
@@ -241,7 +241,8 @@ fn voice_recording_supports_lock_pause_resume_preview_seek_discard_and_send() {
             if let enums::InputMedia::UploadedDocument(doc) = send.media {
                 for attr in doc.attributes {
                     if let enums::DocumentAttribute::Audio(audio) = attr {
-                        *lock(&sent_c) = Some((audio.voice, audio.duration));
+                        *lock(&sent_c) =
+                            Some((audio.voice, audio.duration, send.schedule_date, send.silent));
                     }
                 }
             }
@@ -361,7 +362,9 @@ fn voice_recording_supports_lock_pause_resume_preview_seek_discard_and_send() {
         .dispatch(ClientCommand::StopAndSendVoiceRecording { chat });
     assert!(app.tick_until(|_| lock(&sent_voice).is_some()));
 
-    let (is_voice, duration) = lock(&sent_voice).expect("voice note sent");
+    let (is_voice, duration, date, silent) = lock(&sent_voice).take().expect("voice note sent");
+    assert_eq!(date, None);
+    assert!(!silent);
     assert!(is_voice);
     assert!(
         duration >= 1,
@@ -371,6 +374,48 @@ fn voice_recording_supports_lock_pause_resume_preview_seek_discard_and_send() {
         app.client.snapshot_ref().voice_recorder.phase,
         VoiceRecordingPhase::Idle
     );
+
+    // An invalid date must keep the samples and never fall through to an immediate send.
+    app.client.dispatch(ClientCommand::StartVoiceRecording);
+    app.client.tick();
+    let target = DraftTarget {
+        chat,
+        topic_id: None,
+    };
+    let voice = |delivery| ClientCommand::SendVoiceRecording {
+        target,
+        reply: None,
+        delivery,
+    };
+    let now = i32::try_from(crangram_client::schedule_now()).expect("timestamp");
+    let feedback = app
+        .client
+        .dispatch_with_feedback(voice(SendDeliveryMode::Scheduled(now)));
+    assert_eq!(
+        feedback,
+        crangram_client::client::DispatchFeedback::KeepDraft
+    );
+    app.client.tick();
+    let saved = &app.client.snapshot_ref().voice_recorder;
+    assert_eq!(saved.phase, VoiceRecordingPhase::Paused);
+    assert!(saved.has_audio);
+    assert!(lock(&sent_voice).is_none());
+    let history = app.client.snapshot_ref().active_messages.len();
+    let at = now + 3600;
+    app.client.dispatch(voice(SendDeliveryMode::Scheduled(at)));
+    assert!(app.tick_until(|_| lock(&sent_voice).is_some()));
+    let (voice_flag, _, date, silent) = lock(&sent_voice).take().expect("scheduled recording");
+    assert!(voice_flag && !silent);
+    assert_eq!(date, Some(at));
+    assert_eq!(app.client.snapshot_ref().active_messages.len(), history);
+
+    app.client.dispatch(ClientCommand::StartVoiceRecording);
+    app.client.tick();
+    app.client.dispatch(voice(SendDeliveryMode::Silent));
+    assert!(app.tick_until(|_| lock(&sent_voice).is_some()));
+    let (_, _, date, silent) = lock(&sent_voice).take().expect("silent recording");
+    assert!(silent);
+    assert_eq!(date, None);
 }
 
 #[test]
