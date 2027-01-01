@@ -668,7 +668,24 @@ impl SettingsViewModel {
             .dispatch(ClientCommand::SetAddressBookSyncEnabled(enabled));
     }
 
-    pub(crate) fn on_import_contacts_handle(&self, handle: cranpose_services::ContentHandle) {
+    pub(crate) fn contacts_owner(&self) -> Option<crangram_client::AccountKey> {
+        self.telegram.accounts().value().active_account
+    }
+
+    pub(crate) fn on_contacts_import_status(&self, error: Option<String>) {
+        self.contacts_import_error.set(error);
+    }
+
+    pub(crate) fn on_import_contacts_handle(
+        &self,
+        account: crangram_client::AccountKey,
+        handle: cranpose_services::ContentHandle,
+    ) {
+        if self.contacts_owner() != Some(account)
+            || !self.telegram.contacts_sync().value().sync_enabled
+        {
+            return;
+        }
         let repo = self.telegram.clone();
         let error_flow = self.contacts_import_error.clone();
         error_flow.set(None);
@@ -679,9 +696,17 @@ impl SettingsViewModel {
             } else {
                 meta.name
             };
-            match handle.read_all().await {
+            let result = handle.read_all().await;
+            if repo.accounts().value().active_account != Some(account)
+                || !repo.contacts_sync().value().sync_enabled
+            {
+                return;
+            }
+            match result {
                 Ok(bytes) => match crangram_client::parse_contacts_file(&file_name, &bytes) {
-                    Ok(contacts) => repo.dispatch(ClientCommand::ImportAddressBook(contacts)),
+                    Ok(contacts) => {
+                        repo.dispatch(ClientCommand::ImportContactFile { account, contacts })
+                    }
                     Err(msg) => error_flow.set(Some(msg)),
                 },
                 Err(err) => error_flow.set(Some(format!("Could not read contacts file: {err}"))),

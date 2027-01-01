@@ -4228,11 +4228,18 @@ pub enum ClientCommand {
     },
     /// Persists the explicit opt-in preference for address-book contact syncing.
     SetAddressBookSyncEnabled(bool),
-    /// Imports an explicit batch of address-book contacts when opt-in sync is enabled (`contacts.importContacts`).
+    /// Syncs changes in a full address-book snapshot when opt-in sync is enabled.
     ImportAddressBook(Vec<crate::AddressBookContact>),
+    /// Imports a selected file without replacing device sync receipts.
+    ImportContactFile {
+        /// Account that opened the file picker.
+        account: crate::AccountKey,
+        /// Parsed phone numbers and names from this file.
+        contacts: Vec<crate::AddressBookContact>,
+    },
     /// Loads previously synced phone contacts stored on Telegram (`contacts.getSaved`).
     LoadSavedContacts,
-    /// Deletes all previously synced phone contacts from Telegram's servers (`contacts.resetSaved`).
+    /// Turns off sync and removes saved numbers without Telegram accounts (`contacts.resetSaved`).
     DeleteSyncedContacts,
     /// Loads all account privacy categories (`account.getPrivacy`).
     LoadPrivacySettings,

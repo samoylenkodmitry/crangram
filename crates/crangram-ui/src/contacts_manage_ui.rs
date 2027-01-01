@@ -249,21 +249,34 @@ pub(crate) fn ContactsSyncSettingsCard(
     vm: Handle<SettingsViewModel>,
 ) {
     let confirm_reset = rememberMutableStateOf(|| false);
+    let reset_owner = rememberMutableStateOf(|| None::<crangram_client::AccountKey>);
+    let picker_owner = rememberMutableStateOf(|| None::<crangram_client::AccountKey>);
     let import_error = vm
         .get()
         .contacts_import_error()
         .collectAsStateWithLifecycle()
         .get();
     let import_picker = rememberOpenFileLauncher("crangram.import-contacts", move |picked| {
-        if let Ok(Some(handle)) = picked {
-            vm.get().on_import_contacts_handle(handle);
+        let owner = picker_owner.get_non_reactive();
+        picker_owner.set(None);
+        if let Some(owner) = owner
+            && vm.get().contacts_owner() == Some(owner)
+        {
+            match picked {
+                Ok(Some(handle)) => vm.get().on_import_contacts_handle(owner, handle),
+                Ok(None) => {}
+                Err(error) => vm.get().on_contacts_import_status(Some(format!(
+                    "Could not select the contacts file: {error}"
+                ))),
+            }
         }
     });
 
     let enabled = sync_state.sync_enabled;
-    let busy = sync_state.busy;
+    let busy = sync_state.busy || sync_state.loading_saved;
     let loading_saved = sync_state.loading_saved;
     let saved_count = sync_state.saved_contacts.len();
+    let checked = sync_state.saved_checked || saved_count > 0;
     let status = sync_state.status_message;
     let error = import_error.or(sync_state.error);
     let device_contacts = rememberDeviceContacts(ContactsWatch::Paused).value();
@@ -302,8 +315,10 @@ pub(crate) fn ContactsSyncSettingsCard(
                     Text(
                         if loading_saved {
                             "Checking…".to_owned()
+                        } else if checked {
+                            format!("{saved_count} saved")
                         } else {
-                            format!("{saved_count} synced")
+                            "Not checked".to_owned()
                         },
                         Modifier::empty().test_tag("settings-contacts-saved-count"),
                         text_style(12.0, FontWeight::MEDIUM, palette.text_muted),
@@ -311,7 +326,7 @@ pub(crate) fn ContactsSyncSettingsCard(
                 },
             );
             Text(
-                "Opt in to automatically follow changes in your device address book, import from .vcf/.csv, or wipe synced contacts from Telegram.",
+                "Sync sends new and changed names and phone numbers to Telegram. You can also import a vCard or CSV file.",
                 Modifier::empty(),
                 text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
             );
@@ -355,7 +370,10 @@ pub(crate) fn ContactsSyncSettingsCard(
                             .test_tag("settings-contacts-sync-now-btn"),
                         move || {
                             if !busy {
-                                let _ = refresh_contacts();
+                                let error = refresh_contacts()
+                                    .err()
+                                    .map(|err| format!("Could not refresh contacts: {err}"));
+                                vm.get().on_contacts_import_status(error);
                             }
                         },
                     );
@@ -369,7 +387,12 @@ pub(crate) fn ContactsSyncSettingsCard(
                         .fill_max_width()
                         .test_tag("settings-contacts-import-btn"),
                     move || {
-                        if !busy && !picker.is_in_flight() {
+                        if !busy
+                            && !picker.is_in_flight()
+                            && let Some(owner) = vm.get().contacts_owner()
+                        {
+                            picker_owner.set(Some(owner));
+                            vm.get().on_contacts_import_status(None);
                             let options = FilePickerOptions::default()
                                 .with_title("Import contacts")
                                 .with_filter(FileFilter::new("Contacts", &["vcf", "vcard", "csv"]));
@@ -378,21 +401,26 @@ pub(crate) fn ContactsSyncSettingsCard(
                     },
                 );
             }
+            Text(
+                "Telegram may notify your other devices when you request a contacts export. This check only requests contacts.",
+                Modifier::empty(),
+                text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
+            );
             PillButton(
-                "Check Synced Contacts on Telegram".to_owned(),
+                "Check Saved Count via Export".to_owned(),
                 palette.surface,
                 palette.accent_text,
                 Modifier::empty()
                     .fill_max_width()
                     .test_tag("settings-contacts-refresh-saved"),
                 move || {
-                    if !loading_saved {
+                    if !busy {
                         vm.get().on_load_saved_contacts();
                     }
                 },
             );
             PillButton(
-                "Delete Synced Contacts".to_owned(),
+                "Remove Numbers Without Telegram Accounts".to_owned(),
                 palette.surface,
                 palette.danger_red,
                 Modifier::empty()
@@ -400,6 +428,7 @@ pub(crate) fn ContactsSyncSettingsCard(
                     .test_tag("settings-contacts-reset-saved"),
                 move || {
                     if !busy {
+                        reset_owner.set(vm.get().contacts_owner());
                         confirm_reset.set(true);
                     }
                 },
@@ -407,11 +436,15 @@ pub(crate) fn ContactsSyncSettingsCard(
             crate::widgets::ConfirmActionDialog(
                 confirm_reset,
                 "contacts-reset",
-                "Delete all previously synced contacts from Telegram?",
+                "Turn off sync and remove saved numbers without Telegram accounts? Your Telegram contacts and device contacts will stay.",
                 "Confirm Delete Synced",
                 palette,
                 move || {
-                    if !busy {
+                    if !busy
+                        && reset_owner
+                            .get_non_reactive()
+                            .is_some_and(|owner| Some(owner) == vm.get().contacts_owner())
+                    {
                         vm.get().on_delete_synced_contacts();
                     }
                 },

@@ -34,6 +34,10 @@ pub struct ContactsSyncState {
     pub busy: bool,
     /// Whether `contacts.getSaved` is currently loading.
     pub loading_saved: bool,
+    /// A complete saved list has arrived for this account.
+    pub saved_checked: bool,
+    /// Telegram requires a user-requested export before it can return the list.
+    pub export_required: bool,
     /// Previously synced contacts currently stored on Telegram's server (`contacts.getSaved`).
     pub saved_contacts: Vec<SavedPhoneContact>,
     /// Number of contacts imported in the most recent address-book sync run.

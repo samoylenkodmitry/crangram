@@ -1,12 +1,17 @@
 // Automatic device address-book synchronization backed by Cranpose's
-// `rememberDeviceContacts` service (`README.md:674`).
+// `rememberDeviceContacts` service.
 
 use std::collections::HashSet;
 
-use crangram_client::{AddressBookContact, ClientCommand, ConnectionStatus};
+use crangram_client::{
+    AccountKey, AddressBookContact, ClientCommand, ConnectionStatus, normalize_phone,
+};
 use cranpose::prelude::{LaunchedEffect, composable, key, rememberMutableStateOf};
 use cranpose_coroflow::{Handle, StateFlowCollect};
-use cranpose_services::{ContactsStatus, ContactsWatch, DeviceContact, rememberDeviceContacts};
+use cranpose_services::{
+    ContactsPermission, ContactsStatus, ContactsWatch, DeviceContact, contacts_permission,
+    rememberDeviceContacts,
+};
 
 use crate::data::AppServices;
 
@@ -31,48 +36,54 @@ pub(crate) fn ContactsSyncEffects(services: Handle<AppServices>) {
     else {
         return;
     };
-    let ready = !sync_state.busy
-        && services
-            .get()
-            .telegram
-            .connection()
-            .collectAsStateWithLifecycle()
-            .get()
-            == ConnectionStatus::Connected;
+    let connected = services
+        .get()
+        .telegram
+        .connection()
+        .collectAsStateWithLifecycle()
+        .get()
+        == ConnectionStatus::Connected;
     key(account, move || {
-        ActiveDeviceContactsObserver(services, ready)
+        ActiveDeviceContactsObserver(
+            services,
+            account,
+            connected,
+            !sync_state.busy && !sync_state.loading_saved,
+        )
     });
 }
 
 #[composable]
-fn ActiveDeviceContactsObserver(services: Handle<AppServices>, ready: bool) {
-    let last_synced_revision = rememberMutableStateOf(|| 0u64);
+fn ActiveDeviceContactsObserver(
+    services: Handle<AppServices>,
+    account: AccountKey,
+    connected: bool,
+    idle: bool,
+) {
+    let last_attempt = rememberMutableStateOf(|| None::<u64>);
     let snapshot = rememberDeviceContacts(ContactsWatch::Active).value();
     let status = snapshot.status;
     let revision = snapshot.revision;
 
-    LaunchedEffect((status, revision, ready), async move |_| {
-        if matches!(
-            status,
-            ContactsStatus::Denied | ContactsStatus::NeedsPermission
-        ) {
-            last_synced_revision.set(0);
+    LaunchedEffect((status, revision, connected, idle), async move |_| {
+        if !connected || status != ContactsStatus::Ready {
+            last_attempt.set(None);
             return;
         }
-        if status != ContactsStatus::Ready || !ready || revision == 0 {
+        if !idle || last_attempt.get_non_reactive() == Some(revision) {
             return;
         }
-        if revision == last_synced_revision.get_non_reactive() {
+        let app = services.get();
+        let repo = &app.telegram;
+        if repo.accounts().value().active_account != Some(account)
+            || !repo.contacts_sync().value().sync_enabled
+            || contacts_permission() != ContactsPermission::Granted
+        {
             return;
         }
         let entries = device_contacts_to_address_book(&snapshot.contacts);
-        last_synced_revision.set(revision);
-        if !entries.is_empty() {
-            services
-                .get()
-                .telegram
-                .dispatch(ClientCommand::ImportAddressBook(entries));
-        }
+        last_attempt.set(Some(revision));
+        repo.dispatch(ClientCommand::ImportAddressBook(entries));
     });
 }
 
@@ -97,23 +108,13 @@ pub(crate) fn device_contacts_to_address_book(
             if !phone.chars().any(|ch| ch.is_ascii_digit()) {
                 continue;
             }
-            if seen.insert((phone.clone(), first_name.clone(), last_name.clone())) {
+            if seen.insert(phone.trim_start_matches('+').to_owned()) {
                 out.push(AddressBookContact {
                     phone,
                     first_name: first_name.clone(),
                     last_name: last_name.clone(),
                 });
             }
-        }
-    }
-    out
-}
-
-fn normalize_phone(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len());
-    for (idx, ch) in raw.trim().chars().enumerate() {
-        if ch.is_ascii_digit() || (ch == '+' && idx == 0) {
-            out.push(ch);
         }
     }
     out
