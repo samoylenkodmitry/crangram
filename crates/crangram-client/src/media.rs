@@ -39,7 +39,7 @@ pub const MAX_FILE_BYTES: usize = 64 * 1024 * 1024;
 
 const VOICE_PLAYBACK_CHUNK: usize = OPUS_SAMPLE_RATE as usize / 2;
 const MAX_CDN_REUPLOAD_RETRIES: u8 = 3;
-const MAX_DOWNLOADS_PER_DC: usize = 4;
+pub(crate) const MAX_DOWNLOADS_PER_DC: usize = 4;
 
 use crate::video_quality::{Rendition, VideoAlternatives, VideoQuality};
 

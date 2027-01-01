@@ -1905,6 +1905,7 @@ pub fn extract_chat_message(
             let is_ephemeral = matches!(attachment, Some(MessageAttachment::EphemeralMedia(_)));
             let own_protected = m.noforwards
                 || is_ephemeral
+                || matches!(&m.media,Some(enums::MessageMedia::Invoice(invoice)) if invoice.extended_media.is_some())
                 || matches!(&m.media, Some(enums::MessageMedia::PaidMedia(_)));
             let chat_msg = ChatMessage {
                 protected: own_protected || chat_protected(chat, chats),
@@ -2267,7 +2268,10 @@ pub(crate) fn attachment_preview(attachment: &Option<MessageAttachment>) -> Stri
         }
         Some(MessageAttachment::PaidPreview { price, .. }) => format!("Locked media · {price}"),
         Some(MessageAttachment::Giveaway { title, .. }) => format!("Giveaway: {title}"),
-        Some(MessageAttachment::InfoCard { badge, title, .. }) => {
+        Some(
+            MessageAttachment::IllustratedInvoice { badge, title, .. }
+            | MessageAttachment::InfoCard { badge, title, .. },
+        ) => {
             if title.is_empty() {
                 badge.clone()
             } else {
@@ -3110,7 +3114,11 @@ pub(crate) fn extract_media(
             None,
             None,
         ),
-        enums::MessageMedia::Invoice(inv) => (Some(crate::invoice::preview(inv)), None, None),
+        enums::MessageMedia::Invoice(inv) => (
+            Some(crate::invoice::preview(chat, message_id, inv)),
+            None,
+            None,
+        ),
         enums::MessageMedia::PaidMedia(pm) => (
             Some(
                 crate::PaidAlbum::from_extended(chat, message_id, &pm.extended_media).map_or_else(

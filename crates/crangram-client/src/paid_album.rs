@@ -97,6 +97,14 @@ impl PaidAlbum {
         if items.len() < 2 {
             return None;
         }
+        Self::from_items(chat, message_id, items)
+    }
+
+    pub(crate) fn from_items(
+        chat: ChatId,
+        message_id: i64,
+        items: &[MessageExtendedMedia],
+    ) -> Option<Self> {
         let users = std::collections::HashMap::new();
         let chats = std::collections::HashMap::new();
         let mut pages = Vec::with_capacity(items.len());

@@ -1802,6 +1802,13 @@ impl ChatViewModel {
         }
     }
 
+    pub(crate) fn on_load_invoice_photo(&self, chat: ChatId, source: i64) {
+        if self.chat == chat && self.active_chat() == Some(chat) && source > 0 {
+            self.telegram
+                .dispatch(ClientCommand::LoadInvoicePhoto { chat, source });
+        }
+    }
+
     pub(crate) fn on_review_invoice(&self, source: i64) {
         self.telegram.dispatch(ClientCommand::ReviewInvoice {
             chat: self.chat,

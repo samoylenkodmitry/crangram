@@ -1686,6 +1686,7 @@ fn apply_paid_media(c: &mut TelegramClient, update: &types::UpdateMessageExtende
     let id = i64::from(update.msg_id);
     let key = (chat.stable_key(), id);
     if c.message_media_ids.get(&key) != Some(&super::MediaObjectId::PaidPreview) {
+        super::invoice_photos::deliver(c, chat, id, &update.extended_media);
         return;
     }
     let Some(list) = c.messages.get_mut(&key.0) else {

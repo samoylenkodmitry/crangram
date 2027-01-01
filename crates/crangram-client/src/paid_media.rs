@@ -20,21 +20,21 @@ pub(crate) fn previews(items: &[Item]) -> Option<Vec<PaidPreviewItem>> {
     if items.is_empty() {
         return None;
     }
-    items
-        .iter()
-        .map(|item| {
-            let Item::Preview(info) = item else {
-                return None;
-            };
-            let thumbnail = info.thumb.as_ref().and_then(|thumb| {
-                crate::updates::inline_photo_preview(std::slice::from_ref(thumb))
-            });
-            Some(PaidPreviewItem {
-                description: preview(info),
-                thumbnail,
-            })
-        })
-        .collect()
+    items.iter().map(preview_item).collect()
+}
+
+pub(crate) fn preview_item(item: &Item) -> Option<PaidPreviewItem> {
+    let Item::Preview(info) = item else {
+        return None;
+    };
+    let thumbnail = info
+        .thumb
+        .as_ref()
+        .and_then(|thumb| crate::updates::inline_photo_preview(std::slice::from_ref(thumb)));
+    Some(PaidPreviewItem {
+        description: preview(info),
+        thumbnail,
+    })
 }
 
 /// One server-supplied photo or video can use the message's ordinary transfer slot.

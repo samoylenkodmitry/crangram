@@ -950,6 +950,37 @@ fn unlocked_album(last: enums::MessageMedia) -> ChatMessage {
 }
 
 #[test]
+fn a_delivered_invoice_opens_one_original_without_a_purchase_or_export() {
+    use crangram_client::{InvoiceDelivery, PaidFile};
+    let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
+    let sink = Rc::clone(&commands);
+    let mut snap = conversation();
+    let mut post = photo_message(17, "");
+    let item =
+        enums::MessageExtendedMedia::MessageExtendedMedia(Box::new(types::MessageExtendedMedia {
+            media: Box::new(album_photo(301)),
+        }));
+    post.protected = true;
+    post.attachment = Some(MessageAttachment::IllustratedInvoice {
+        badge: "RECEIPT".into(),
+        title: "Photo guide".into(),
+        subtitle: "3.45 USD".into(),
+        photo: None,
+        delivery: InvoiceDelivery::from_extended(CHAT, post.id, &item),
+    });
+    snap.active_messages = vec![post];
+    let mut robot = render(snap, move |cmd| sink.borrow_mut().push(cmd));
+    robot.find_by_text("3.45 USD").assert_exists();
+    assert!(!robot.find_by_tag("paid-preview-review").exists());
+    assert!(robot.find_by_tag("paid-tile-17-0").click());
+    // The preview records the request without returning photo bytes. The spinner stays active.
+    robot.wait_for_idle();
+    assert!(commands.borrow().iter().any(|cmd|matches!(cmd,ClientCommand::OpenPaidPhoto(request) if request.key().file==PaidFile::Photo(301))));
+    assert!(!robot.find_by_tag("gallery-save-btn").exists());
+    assert!(!robot.find_by_tag("gallery-share").exists());
+}
+
+#[test]
 fn a_protected_album_opens_the_tapped_original_and_releases_it_on_page_change() {
     use crangram_client::PaidFile;
     let commands = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));

@@ -41,6 +41,7 @@ pub(crate) enum MediaDcAuth {
 pub(crate) enum MediaRpcKind {
     GetFile,
     GetCdnFile,
+    WebPart,
 }
 
 pub(crate) struct MediaDcLink {
@@ -55,6 +56,7 @@ pub(crate) fn clear_pool(c: &mut TelegramClient) {
     for entry in c.media_links.values_mut() {
         entry.link.disconnect();
     }
+    super::invoice_photos::cancel_all(c);
     c.media_links.clear();
     c.cdn_dc_endpoints.clear();
     c.config_rpc_in_flight = false;
@@ -79,6 +81,7 @@ pub(crate) fn on_config(c: &mut TelegramClient, body: &[u8]) {
         Err(err) => {
             log::warn!("failed to decode help.getConfig response: {err}");
             c.config_failed = true;
+            super::invoice_photos::cancel_all(c);
             super::location_contact::on_config_updated(c);
             return;
         }
@@ -125,6 +128,7 @@ pub(crate) fn on_config(c: &mut TelegramClient, body: &[u8]) {
         .map(|s| s.trim().trim_start_matches('@').to_owned())
         .filter(|s| !s.is_empty());
     c.config_loaded = true;
+    super::invoice_photos::configured(c, config.webfile_dc_id);
     c.config_failed = false;
     super::location_contact::on_config_updated(c);
 }
@@ -132,6 +136,7 @@ pub(crate) fn on_config(c: &mut TelegramClient, body: &[u8]) {
 pub(crate) fn on_config_error(c: &mut TelegramClient, error: &RpcErrorInfo) {
     c.config_rpc_in_flight = false;
     c.config_failed = true;
+    super::invoice_photos::cancel_all(c);
     log::warn!("help.getConfig failed: {error}");
     super::location_contact::on_config_updated(c);
 }
@@ -948,16 +953,14 @@ pub(crate) fn ensure_cdn_link(c: &mut TelegramClient, dc_id: i16) {
 
 pub(crate) fn on_exported_authorization(c: &mut TelegramClient, dc_id: i16, body: &[u8]) {
     let Ok(exported) = types::auth::ExportedAuthorization::from_bytes(body) else {
-        if let Some(entry) = c.media_links.get_mut(&dc_id) {
-            entry.auth = MediaDcAuth::NeedsExport;
-        }
+        on_export_auth_error(c, dc_id);
         return;
     };
     let Some(entry) = c.media_links.get_mut(&dc_id) else {
         return;
     };
     if !entry.link.is_ready() {
-        entry.auth = MediaDcAuth::NeedsExport;
+        on_export_auth_error(c, dc_id);
         return;
     }
     let req = functions::auth::ImportAuthorization {
@@ -971,12 +974,13 @@ pub(crate) fn on_exported_authorization(c: &mut TelegramClient, dc_id: i16, body
         }
         Err(err) => {
             log::warn!("failed to send importAuthorization to DC {dc_id}: {err}");
-            entry.auth = MediaDcAuth::NeedsExport;
+            on_export_auth_error(c, dc_id);
         }
     }
 }
 
 pub(crate) fn on_export_auth_error(c: &mut TelegramClient, dc_id: i16) {
+    super::invoice_photos::media_failed(c, dc_id);
     if let Some(entry) = c.media_links.get_mut(&dc_id) {
         entry.auth = MediaDcAuth::NeedsExport;
     }
@@ -986,11 +990,14 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
     let dcs: Vec<i16> = c.media_links.keys().copied().collect();
     let mut need_export_dcs = Vec::new();
     let mut migrate_dcs = Vec::new();
+    let mut web_events = Vec::new();
 
     for dc_id in dcs {
         let Some(entry) = c.media_links.get_mut(&dc_id) else {
             continue;
         };
+        let mut authorized = false;
+        let mut lost = false;
         let events = entry.link.tick(now_ms);
         for event in events {
             match event {
@@ -1004,8 +1011,10 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
                     if entry.import_rpc_id == Some(req_msg_id) {
                         entry.import_rpc_id = None;
                         entry.auth = MediaDcAuth::Authorized;
+                        authorized = true;
                     } else if let Some((job_id, kind)) = entry.pending_rpcs.remove(&req_msg_id) {
                         match kind {
+                            MediaRpcKind::WebPart => web_events.push((job_id, Some(body))),
                             MediaRpcKind::GetFile => match enums::upload::File::from_bytes(&body) {
                                 Ok(file) => c.media.on_download_result(job_id, file),
                                 Err(err) => {
@@ -1031,14 +1040,18 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
                     if entry.import_rpc_id == Some(req_msg_id) {
                         entry.import_rpc_id = None;
                         entry.auth = MediaDcAuth::NeedsExport;
+                        lost = true;
                         log::warn!("importAuthorization failed on DC {dc_id}: {error}");
-                    } else if let Some((job_id, kind)) = entry.pending_rpcs.remove(&req_msg_id)
-                        && let Some(next_dc) = c.media.on_download_error(job_id, &error)
-                    {
-                        migrate_dcs.push((next_dc, kind));
+                    } else if let Some((job_id, kind)) = entry.pending_rpcs.remove(&req_msg_id) {
+                        if kind == MediaRpcKind::WebPart {
+                            web_events.push((job_id, None));
+                        } else if let Some(next_dc) = c.media.on_download_error(job_id, &error) {
+                            migrate_dcs.push((next_dc, kind));
+                        }
                     }
                 }
                 DcEvent::AuthKeyInvalid { .. } => {
+                    lost = true;
                     entry.import_rpc_id = None;
                     entry.pending_rpcs.clear();
                     if entry.auth != MediaDcAuth::CdnReady {
@@ -1047,6 +1060,7 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
                     c.media.reset_downloads_for_dc(dc_id);
                 }
                 DcEvent::Disconnected { .. } => {
+                    lost = true;
                     entry.import_rpc_id = None;
                     entry.pending_rpcs.clear();
                     if entry.auth == MediaDcAuth::Importing {
@@ -1066,6 +1080,17 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
         if entry.link.is_ready() && entry.auth == MediaDcAuth::NeedsExport {
             need_export_dcs.push(dc_id);
         }
+        if lost {
+            super::invoice_photos::media_failed(c, dc_id);
+        } else if authorized {
+            super::invoice_photos::media_ready(c, dc_id);
+        }
+    }
+    for (id, body) in web_events {
+        match body {
+            Some(bytes) => super::invoice_photos::receive(c, id, &bytes),
+            None => super::invoice_photos::fail(c, id),
+        }
     }
 
     if c.link.is_ready() {
@@ -1083,7 +1108,7 @@ pub(crate) fn tick_media_links(c: &mut TelegramClient, now_ms: u64) {
     }
     for (next_dc, kind) in migrate_dcs {
         match kind {
-            MediaRpcKind::GetFile => ensure_media_link(c, next_dc),
+            MediaRpcKind::GetFile | MediaRpcKind::WebPart => ensure_media_link(c, next_dc),
             MediaRpcKind::GetCdnFile => ensure_cdn_link(c, next_dc),
         }
     }

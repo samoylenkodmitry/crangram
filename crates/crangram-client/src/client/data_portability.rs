@@ -701,7 +701,8 @@ fn attachment_export_label(att: &MessageAttachment) -> String {
         MessageAttachment::PaidAlbum(_) => "Protected album".into(),
         MessageAttachment::PaidPreview { price, .. } => format!("Locked media · {price}"),
         MessageAttachment::Giveaway { title, .. } => format!("Giveaway: {title}"),
-        MessageAttachment::InfoCard { badge, title, .. } => format!("{badge}: {title}"),
+        MessageAttachment::IllustratedInvoice { badge, title, .. }
+        | MessageAttachment::InfoCard { badge, title, .. } => format!("{badge}: {title}"),
         MessageAttachment::EphemeralMedia(_) => "Disappearing Media".into(),
         MessageAttachment::Dice { emoticon, value } => format!("Dice {emoticon} ({value})"),
     }
