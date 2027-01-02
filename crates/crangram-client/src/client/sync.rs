@@ -1709,6 +1709,7 @@ pub(crate) fn handle_single_update(c: &mut TelegramClient, upd: &enums::Update, 
             }
         }
         enums::Update::PhoneCall(u) => voip::handle_phone_call(c, &u.phone_call, now_ms),
+        enums::Update::Config(_) => super::group_call_stream::policy::refresh(c),
         enums::Update::GroupCall(u) => super::group_calls::on_live_group_call_update(c, u),
         enums::Update::GroupCallParticipants(u) => {
             super::group_calls::on_live_participants_update(c, u);

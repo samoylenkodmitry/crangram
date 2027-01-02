@@ -1,5 +1,7 @@
 //! Live stream comment overlay, moderation (`L884`), and external RTMP credentials (`L885`).
 
+pub(super) mod policy;
+
 use crangram_tl::{
     TlDeserialize,
     api::{enums, functions, types},
@@ -59,6 +61,10 @@ pub(crate) fn handle_send_comment(c: &mut TelegramClient, call: GroupCallRef, te
     }
     if !c.link.is_ready() {
         set_error(c, "Reconnect to comment during this live stream");
+        return;
+    }
+    if let Some((_, limit)) = c.group_call.comment_policy.overflow(trimmed) {
+        set_error(c, &format!("Shorten this comment to {limit} characters."));
         return;
     }
     let req = free_comment(call, trimmed);
@@ -302,6 +308,13 @@ pub(crate) fn on_live_comment_update(c: &mut TelegramClient, u: &types::UpdateGr
     let Some(call_ref) = extract_input_group_call(&u.call) else {
         return;
     };
+    if policy::expired(
+        c.group_call.comment_policy,
+        u.message.date,
+        cranpose_services::unix_time_ms(),
+    ) {
+        return;
+    }
     let item = decode_group_call_comment(c, &u.message);
     let Some((list, dirty)) = comment_list(c, call_ref) else {
         return;

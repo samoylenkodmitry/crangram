@@ -642,6 +642,10 @@ fn stories_viewer_renders_overlays_repost_protection_and_live_story_controls() {
         },
     };
     snap.stories.live_story = Some(LiveStorySession {
+        comment_policy: crangram_client::LiveCommentPolicy {
+            characters: Some(3),
+            lifetime_secs: Some(90),
+        },
         peer: ChatId::User(99),
         target: Some(target),
         caption: "Live Demo".into(),
@@ -671,6 +675,19 @@ fn stories_viewer_renders_overlays_repost_protection_and_live_story_controls() {
     live_robot
         .find_by_tag("live-story-comment-1")
         .assert_exists();
+    assert!(live_robot.find_by_tag("live-story-comment-input").click());
+    assert!(live_robot.shell_mut().on_paste("🌍пример"));
+    live_robot.wait_for_motion();
+    live_robot
+        .find_by_tag("live-comment-length-warning")
+        .assert_exists();
+    live_robot.find_by_tag("live-story-comment-send").click();
+    assert!(
+        !live_cmds
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::SendLiveStoryComment { .. }))
+    );
     live_robot.find_by_tag("live-story-end-save-replay").click();
     live_robot.wait_for_motion();
     assert!(live_cmds.borrow().iter().any(|c| matches!(

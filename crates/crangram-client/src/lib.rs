@@ -159,8 +159,8 @@ pub use group_calls::{
     GroupCallParticipantView, GroupCallRecordAction, GroupCallRef, GroupCallRtmpConfig,
     GroupCallScreenShareAction, GroupCallScreenShareAction as ScreenShareAction,
     GroupCallSettingsAction, GroupCallState, GroupCallStreamChannelView, GroupScreenShare,
-    GroupScreenShare as ScreenShareState, JoinMutedPolicy, RoomMessagesPolicy, RtmpKeyVisibility,
-    RtmpUrlAction, ScheduledReminderAction, VideoOrientation,
+    GroupScreenShare as ScreenShareState, JoinMutedPolicy, LiveCommentPolicy, RoomMessagesPolicy,
+    RtmpKeyVisibility, RtmpUrlAction, ScheduledReminderAction, VideoOrientation,
 };
 mod cdn;
 mod channel_direct_messages;

@@ -494,6 +494,7 @@ pub(crate) fn LiveStoryDialog(
                                     live.target.filter(|_| live.phase == LiveStoryPhase::Live);
                                 let sending = live.sending;
                                 let receipt = live.sent;
+                                let policy = live.comment_policy;
                                 Text(
                                     state_badge,
                                     Modifier::empty().test_tag("live-story-state-badge"),
@@ -546,51 +547,14 @@ pub(crate) fn LiveStoryDialog(
                                         if let Some(target) = active_target
                                             && live.messages_enabled
                                         {
-                                            let submitted =
-                                                crate::group_call_dialog::rememberCommentSubmission(
-                                                    comment_field,
-                                                    receipt,
+                                            key(target, || {
+                                                crate::group_call_stream_ui::LiveCommentField(
+                                                    comment_field, policy, receipt, sending,
+                                                    crate::group_call_stream_ui::CommentSurface::Story,
+                                                    palette,
+                                                    move |draft| vm.get().on_send_live_story_comment(target,draft),
                                                 );
-                                            let draft = comment_field.text();
-                                            Row(
-                                                Modifier::empty().fill_max_width(),
-                                                RowSpec::new()
-                                                    .horizontal_arrangement(
-                                                        LinearArrangement::SpacedBy(6.0),
-                                                    )
-                                                    .vertical_alignment(
-                                                        VerticalAlignment::CenterVertically,
-                                                    ),
-                                                move || {
-                                                    StyledTextField(
-                                                        comment_field,
-                                                        InputFieldSpec::single_line(
-                                                            "Post live chat overlay message…",
-                                                        ),
-                                                        Modifier::empty()
-                                                            .weight(1.0)
-                                                            .test_tag("live-story-comment-input"),
-                                                        palette,
-                                                    );
-                                                    let send_text = draft.clone();
-                                                    let submitted = submitted.clone();
-                                                    PillButtonEnabled(
-                                                        "Send".to_owned(),
-                                                        palette.accent,
-                                                        palette.text_on_accent,
-                                                        !sending && !send_text.trim().is_empty(),
-                                                        Modifier::empty()
-                                                            .test_tag("live-story-comment-send"),
-                                                        move || {
-                                                            submitted.call();
-                                                            vm.get().on_send_live_story_comment(
-                                                                target,
-                                                                send_text.clone(),
-                                                            );
-                                                        },
-                                                    );
-                                                },
-                                            );
+                                            });
                                         }
                                     },
                                 );

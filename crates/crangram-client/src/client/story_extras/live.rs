@@ -63,6 +63,7 @@ pub(in crate::client) fn observe(c: &mut TelegramClient, peer: ChatId, item: &en
                 live.target = Some(Target { id: story.id, call });
                 live.rtmp_stream = stream.rtmp_stream;
                 live.phase = Phase::Live;
+                super::super::group_call_stream::policy::load(c);
                 c.stories.state.publishing = false;
                 c.stories.state.publish_error = None;
             }
@@ -159,6 +160,12 @@ pub(in crate::client) fn comment(c: &mut TelegramClient, target: Target, text: S
     };
     let text = text.trim();
     if live.phase != Phase::Live || !live.messages_enabled || live.sending || text.is_empty() {
+        return;
+    }
+    if let Some((_, limit)) = live.comment_policy.overflow(text) {
+        c.stories.state.publish_error =
+            Some(format!("Shorten this comment to {limit} characters."));
+        c.mark_dirty_slices(DirtySlices::STORIES);
         return;
     }
     live.sending = true;

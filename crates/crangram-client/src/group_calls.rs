@@ -191,6 +191,25 @@ pub struct GroupCallParticipantView {
     pub active_date: Option<i32>,
 }
 
+/// Telegram's active limits for public video chat and live story overlays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveCommentPolicy {
+    /// Maximum Unicode scalar count in a free comment, if supplied by Telegram.
+    pub characters: Option<u32>,
+    /// Time from the server message date until the overlay disappears.
+    pub lifetime_secs: Option<u32>,
+}
+
+impl LiveCommentPolicy {
+    /// Reports the current and permitted lengths when a trimmed draft exceeds the limit.
+    #[must_use]
+    pub fn overflow(self, text: &str) -> Option<(usize, u32)> {
+        let limit = self.characters?;
+        let length = text.trim().chars().count();
+        (length > limit as usize).then_some((length, limit))
+    }
+}
+
 /// Live stream comment message (`groupCallMessage`, `L884`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupCallCommentItem {
@@ -702,6 +721,8 @@ impl Eq for ConferenceVideo {}
 /// Complete group call & live broadcast UI/client state (`C01`, `C02`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GroupCallState {
+    /// Limits for public call comments from the signed-in account's configuration.
+    pub comment_policy: LiveCommentPolicy,
     /// Present only during an audio connection.
     pub audio: Option<GroupAudioState>,
     /// Selected conference cameras and screen shares in the order requested.
