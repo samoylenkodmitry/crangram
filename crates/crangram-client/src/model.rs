@@ -8,7 +8,7 @@ use crangram_mtproto::Environment;
 use crangram_voip::protocol::{CallEndReason, CallId, CallMedia, CallState, EndpointKind};
 pub use cranpose_services::CallMuteState;
 use cranpose_services::{DecodedFrames, ProgressiveMedia};
-pub use verification::{CodeDelivery, ResendMethod, ResendOption};
+pub use verification::{CodeDelivery, LoginEmailReset, ResendMethod, ResendOption};
 
 use crate::{
     Discussion, DiscussionAction, DiscussionTarget, MediaStream, PostComments, ScheduledAction,
@@ -2866,6 +2866,13 @@ pub enum ClientCommand {
     },
     /// Returns to email entry to correct an address.
     ChangeLoginEmail,
+    /// Confirms the reset shown for one existing login email challenge.
+    ResetLoginEmail {
+        /// Revision of the prompt the user confirmed.
+        revision: u64,
+        /// Exact server offer, including its deadline.
+        reset: LoginEmailReset,
+    },
     /// Submits the login verification code.
     SubmitCode {
         /// Code, word or phrase.

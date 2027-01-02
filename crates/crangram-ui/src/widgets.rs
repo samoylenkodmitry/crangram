@@ -526,6 +526,7 @@ pub(crate) fn ConfirmActionDialog(
     if visible.get() {
         let dismiss = move || visible.set(false);
         crate::list_actions::ActionDialog(Callback::new(dismiss), move |place| {
+            let scroll = remember(|| cranpose::prelude::ScrollState::new(0.0)).with(|s| *s);
             Column(
                 glass_modal_modifier(
                     place
@@ -535,19 +536,22 @@ pub(crate) fn ConfirmActionDialog(
                     22.0,
                     palette,
                 )
+                .vertical_scroll(scroll, false)
                 .padding(16.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
                 move || {
                     Text(
                         prompt,
-                        Modifier::empty(),
+                        Modifier::empty().heading(),
                         text_style(16.0, FontWeight::MEDIUM, palette.text_primary),
                     );
                     PillButton(
                         confirm_label.into(),
                         palette.danger_red,
                         palette.text_on_accent,
-                        Modifier::empty().fill_max_width(),
+                        Modifier::empty()
+                            .fill_max_width()
+                            .test_tag(format!("{tag}-confirm")),
                         move || {
                             if visible.get_non_reactive() {
                                 dismiss();

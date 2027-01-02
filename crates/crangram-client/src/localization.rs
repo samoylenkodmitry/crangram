@@ -218,6 +218,15 @@ impl LocalizationState {
         format_localized_time(unix_secs, self.clock_format)
     }
 
+    /// Formats the full calendar date and time of a deadline in the device time zone.
+    #[must_use]
+    pub fn format_local_date_time(&self, unix_ms: u64) -> String {
+        let local = cranpose_services::utc_to_local_secs(unix_ms.div_ceil(1000) as i64);
+        let (year, month, day) = civil_from_days(local.div_euclid(86_400));
+        let clock = clock_label(local, self.clock_format, true);
+        format!("{year:04}-{month:02}-{day:02} {clock}")
+    }
+
     /// Formats a Unix deadline in the device time zone. Round up to the first permitted second.
     #[must_use]
     pub fn format_local_deadline(&self, unix_ms: u64) -> String {

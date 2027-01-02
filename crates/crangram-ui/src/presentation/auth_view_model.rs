@@ -152,6 +152,34 @@ impl AuthViewModel {
         self.telegram.dispatch(ClientCommand::SubmitPhone { phone });
     }
 
+    pub(crate) fn verification_input(
+        delivery: &CodeDelivery,
+        text: &str,
+    ) -> Result<String, String> {
+        let value = text.trim();
+        if matches!(
+            delivery,
+            CodeDelivery::Word(_) | CodeDelivery::Phrase(_) | CodeDelivery::SetUpEmail
+        ) {
+            return Ok(value.to_owned());
+        }
+        let digits: String = value
+            .strip_prefix('+')
+            .unwrap_or(value)
+            .chars()
+            .filter(|c| !c.is_whitespace() && !matches!(c, '-' | '(' | ')'))
+            .collect();
+        if digits.is_empty() || !digits.bytes().all(|d| d.is_ascii_digit()) {
+            return Err("Enter digits only.".into());
+        }
+        if let Some(expected) = delivery.digit_count()
+            && digits.len() != expected
+        {
+            return Err(format!("Enter all {expected} digits of the code."));
+        }
+        Ok(digits)
+    }
+
     pub(crate) fn on_submit_code(&self, code: String) {
         let state = self.telegram.auth().value();
         if state.auth_busy {
@@ -171,6 +199,31 @@ impl AuthViewModel {
 
     pub(crate) fn on_resend_code(&self) {
         self.telegram.dispatch(ClientCommand::ResendCode);
+    }
+
+    pub(crate) fn localization(&self) -> StateFlow<crangram_client::LocalizationState> {
+        self.telegram.localization()
+    }
+
+    pub(crate) fn on_confirm_email_reset(
+        &self,
+        revision: u64,
+        reset: crangram_client::LoginEmailReset,
+    ) {
+        let current = self.telegram.auth().value();
+        if let AuthStage::EnterCode {
+            revision: active,
+            delivery: CodeDelivery::EmailWithReset { reset: offer, .. },
+            ..
+        } = current.auth
+            && active == revision
+            && offer == reset
+            && !current.auth_busy
+            && self.telegram.connection().value() == ConnectionStatus::Connected
+        {
+            self.telegram
+                .dispatch(ClientCommand::ResetLoginEmail { revision, reset });
+        }
     }
 
     pub(crate) fn on_change_email(&self) {

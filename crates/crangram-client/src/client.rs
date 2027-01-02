@@ -1620,6 +1620,7 @@ pub struct TelegramClient {
     pub(crate) sync: SyncState,
     pub(crate) auth_stage: AuthStage,
     phone_challenge: Option<auth::PhoneChallenge>,
+    next_challenge_revision: u64,
     pub(crate) auth_busy: bool,
     pub(crate) auth_error: Option<String>,
     pub(crate) connection: ConnectionStatus,
@@ -2129,6 +2130,7 @@ impl TelegramClient {
             sync: sync_state,
             auth_stage,
             phone_challenge: None,
+            next_challenge_revision: 0,
             auth_busy: false,
             auth_error: None,
             connection,
@@ -2479,6 +2481,9 @@ impl TelegramClient {
             ClientCommand::ResendCode => auth::resend(self),
             ClientCommand::SubmitLoginEmail { email } => auth::submit_email(self, email),
             ClientCommand::ChangeLoginEmail => auth::change_email(self),
+            ClientCommand::ResetLoginEmail { revision, reset } => {
+                auth::reset_email(self, revision, reset)
+            }
             ClientCommand::SubmitCode { code } => auth::handle_submit_code(self, code),
             ClientCommand::SubmitPassword { password } => {
                 auth::handle_submit_password(self, password);
@@ -8539,6 +8544,10 @@ impl TelegramClient {
         }
         match pending {
             PendingRpc::CancelAuthCode => {}
+            PendingRpc::Verification(auth::VerificationRpc::ResetEmail) => {
+                auth::on_reset_error(self, &error);
+                return;
+            }
             PendingRpc::SendCode { .. }
             | PendingRpc::SignIn { .. }
             | PendingRpc::Verification(_)

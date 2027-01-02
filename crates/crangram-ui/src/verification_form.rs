@@ -7,23 +7,31 @@ use cranpose::{
     },
     text::FontWeight,
 };
-use cranpose_coroflow::Handle;
+use cranpose_coroflow::{Handle, StateFlowCollect, ViewModelStoreOwner};
 
 use crate::{
     auth_view::rememberCountdown,
+    deadline::rememberBeforeDeadlineMs,
     presentation::{AuthViewModel, AuthViewState},
     theme::{CrangramPalette, text_style},
-    widgets::{Callback, InputFieldSpec, PillButton, PillButtonEnabled, StyledTextField},
+    widgets::{
+        Callback, ConfirmActionDialog, InputFieldSpec, PillButton, PillButtonEnabled,
+        StyledTextField,
+    },
 };
 
 fn instructions(method: &CodeDelivery, phone: &str) -> String {
-    match method{
+    match method {
         CodeDelivery::App(n)=>format!("Check Telegram on another device for the {n}-digit code for {phone}."),
         CodeDelivery::Sms(n)=>format!("Enter the {n}-digit SMS code sent to {phone}."),
         CodeDelivery::Call(n)=>format!("Enter the {n}-digit code from the call to {phone}."),
         CodeDelivery::FlashCall(pattern)=>format!("Enter the phone number of the incoming call matching {pattern}."),
         CodeDelivery::MissedCall(prefix,n)=>format!("Enter the last {n} digits of the missed call from {prefix}…"),
-        CodeDelivery::Email(pattern,n)|CodeDelivery::ConfirmEmail(pattern,n)=>format!("Enter the {n}-digit code sent to {pattern}."),
+        CodeDelivery::Email(pattern, n)
+        | CodeDelivery::EmailWithReset { pattern, length: n, .. }
+        | CodeDelivery::ConfirmEmail(pattern, n) => {
+            format!("Enter the {n}-digit code sent to {pattern}.")
+        }
         CodeDelivery::SetUpEmail=>"Choose an email address for Telegram login codes.".into(),
         CodeDelivery::Fragment(_,n)=>format!("Open Fragment to find your {n}-digit login code."),
         CodeDelivery::Firebase=>"This device cannot verify the SMS request. Use another offered method or sign in with a QR code.".into(),
@@ -46,7 +54,7 @@ pub(crate) fn CodeForm(state: AuthViewState, palette: CrangramPalette, vm: Handl
         ref phone,
         ref delivery,
         resend,
-        ..
+        revision,
     } = state.auth
     else {
         return;
@@ -96,7 +104,9 @@ pub(crate) fn CodeForm(state: AuthViewState, palette: CrangramPalette, vm: Handl
     if let Some(err) = provider_error.get() {
         Text(
             err,
-            Modifier::empty().test_tag("verification-provider-error"),
+            Modifier::empty()
+                .live_region(cranpose::LiveRegionMode::Assertive)
+                .test_tag("verification-provider-error"),
             text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
         );
     }
@@ -121,6 +131,9 @@ pub(crate) fn CodeForm(state: AuthViewState, palette: CrangramPalette, vm: Handl
             Modifier::empty().fill_max_width().test_tag("change-email"),
             move || vm.get().on_change_email(),
         );
+    }
+    if let CodeDelivery::EmailWithReset { reset, .. } = delivery {
+        LoginEmailRecovery(*reset, revision, online && !state.auth_busy, palette, vm);
     }
     if let Some(option) = resend {
         NextMethod(option, online, state.auth_busy, palette, vm);
@@ -160,7 +173,7 @@ fn VerificationField(
     vm: Handle<AuthViewModel>,
 ) {
     let field = remember(|| TextFieldState::new("")).with(|s| *s);
-    let error = rememberMutableStateOf(|| None::<String>);
+    let validate = rememberMutableStateOf(|| false);
     let (label, keyboard_type) = match delivery {
         CodeDelivery::Word(_) => ("SMS word", KeyboardType::Text),
         CodeDelivery::Phrase(_) => ("SMS phrase", KeyboardType::Text),
@@ -169,31 +182,24 @@ fn VerificationField(
         _ => ("Verification code", KeyboardType::Number),
     };
     let send_email = matches!(delivery, CodeDelivery::SetUpEmail);
+    let non_empty = field.with_text(|value| !value.trim().is_empty());
+    let error = if validate.get() && non_empty {
+        field.with_text(|value| AuthViewModel::verification_input(&delivery, value).err())
+    } else {
+        None
+    };
     let submit = Callback::new(move || {
         if !enabled {
             return;
         }
-        let value = field.text();
-        let value = value.trim();
-        if value.is_empty() {
-            return;
-        }
-        let code = if matches!(keyboard_type, KeyboardType::Number | KeyboardType::Phone) {
-            let digits: String = value
-                .chars()
-                .filter(|c| !matches!(c, ' ' | '-' | '(' | ')'))
-                .collect();
-            let digits = digits.strip_prefix('+').unwrap_or(&digits);
-            if digits.is_empty() || !digits.bytes().all(|d| d.is_ascii_digit()) {
-                error.set(Some("Enter digits only.".into()));
-                return;
+        match field.with_text(|value| AuthViewModel::verification_input(&delivery, value)) {
+            Ok(code) if !code.is_empty() => {
+                validate.set(false);
+                vm.get().on_submit_code(code);
             }
-            digits.to_owned()
-        } else {
-            value.to_owned()
-        };
-        error.set(None);
-        vm.get().on_submit_code(code);
+            Err(_) => validate.set(true),
+            Ok(_) => {}
+        }
     });
     StyledTextField(
         field,
@@ -207,15 +213,12 @@ fn VerificationField(
             .with_submit(submit.clone()),
         Modifier::empty()
             .fill_max_width()
+            .content_description(label)
             .test_tag("verification-input"),
         palette,
     );
-    if let Some(err) = error.get() {
-        Text(
-            err,
-            Modifier::empty(),
-            text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
-        );
+    if let Some(err) = error {
+        crate::auth_view::FieldError(err, palette);
     }
     PillButtonEnabled(
         if send_email {
@@ -226,12 +229,81 @@ fn VerificationField(
         .into(),
         palette.accent,
         palette.text_on_accent,
-        enabled && !field.text().trim().is_empty(),
+        enabled && non_empty,
         Modifier::empty()
             .fill_max_width()
             .test_tag("verification-submit"),
         move || submit.call(),
     );
+}
+
+#[composable]
+fn LoginEmailRecovery(
+    reset: crangram_client::LoginEmailReset,
+    revision: u64,
+    enabled: bool,
+    palette: CrangramPalette,
+    vm: Handle<AuthViewModel>,
+) {
+    use crangram_client::LoginEmailReset;
+    let reviewing = cranpose::prelude::key(enabled, || rememberMutableStateOf(|| false));
+    let pending = matches!(reset, LoginEmailReset::PendingUntil(_));
+    let waiting = rememberBeforeDeadlineMs(reset.deadline());
+    if waiting {
+        let time = vm
+            .get()
+            .localization()
+            .collectAsStateWithLifecycle()
+            .read(|locale| locale.format_local_date_time(reset.deadline()));
+        let message = if pending {
+            format!("An email reset is pending. You can continue after {time} local time.")
+        } else {
+            format!("You can request a login email reset after {time} local time.")
+        };
+        Text(
+            message,
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag("login-email-reset-deadline"),
+            text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
+        );
+        return;
+    }
+    let (label, prompt, action) = if pending {
+        (
+            "Continue email reset",
+            "Continue the pending login email reset? Telegram may replace the current sign-in code.",
+            "Continue reset",
+        )
+    } else {
+        (
+            "Cannot access email?",
+            "Ask Telegram to reset your login email? This can change where you receive future sign-in codes.",
+            "Reset login email",
+        )
+    };
+    PillButtonEnabled(
+        label.into(),
+        palette.surface,
+        palette.accent_text,
+        enabled,
+        Modifier::empty()
+            .fill_max_width()
+            .test_tag("login-email-reset"),
+        move || reviewing.set(true),
+    );
+    if enabled && reviewing.get() {
+        ViewModelStoreOwner(move || {
+            ConfirmActionDialog(
+                reviewing,
+                "login-email-reset",
+                prompt,
+                action,
+                palette,
+                move || vm.get().on_confirm_email_reset(revision, reset),
+            );
+        });
+    }
 }
 
 #[composable]

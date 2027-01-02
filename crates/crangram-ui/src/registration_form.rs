@@ -18,7 +18,7 @@ use crate::{
     quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
-        Callback, CheckOption as Choice, InputFieldSpec, PillButton, PillButtonEnabled,
+        Callback, CheckOption as Choice, FocusRef, InputFieldSpec, PillButton, PillButtonEnabled,
         StyledTextField, glass_modal_modifier,
     },
 };
@@ -36,10 +36,29 @@ pub(crate) fn RegistrationForm(
     let notify = rememberMutableStateOf(|| false);
     let accepted = rememberMutableStateOf(|| false);
     let reviewing = rememberMutableStateOf(|| terms.as_ref().is_some_and(|t| t.popup));
-    let can_register = !busy
-        && connected
-        && !first.text().trim().is_empty()
-        && (terms.is_none() || accepted.get());
+    let first_focus = remember(FocusRef::new).with(Clone::clone);
+    let last_focus = remember(FocusRef::new).with(Clone::clone);
+    let review_focus = remember(FocusRef::new).with(Clone::clone);
+    let create_focus = remember(FocusRef::new).with(Clone::clone);
+    let needs_terms = terms.is_some() && !accepted.get();
+    let missing_name = rememberMutableStateOf(|| false);
+    let can_register =
+        !busy && connected && first.with_text(|text| !text.trim().is_empty()) && !needs_terms;
+    let advance = |destination: FocusRef| {
+        let required = first_focus.clone();
+        Callback::new(move || {
+            if busy || reviewing.get() {
+                return;
+            }
+            let empty = first.with_text(|text| text.trim().is_empty());
+            missing_name.set(empty);
+            if empty {
+                required.request_focus();
+            } else {
+                destination.request_focus();
+            }
+        })
+    };
     Text(
         "Create your account",
         Modifier::empty(),
@@ -47,17 +66,36 @@ pub(crate) fn RegistrationForm(
     );
     StyledTextField(
         first,
-        InputFieldSpec::single_line("First name").with_ime_action(ImeAction::Next),
+        InputFieldSpec::single_line("First name")
+            .with_focus(first_focus.clone())
+            .with_ime_action(ImeAction::Next)
+            .with_submit(advance(last_focus.clone())),
         Modifier::empty()
             .fill_max_width()
+            .content_description("First name, required")
             .test_tag("registration-first"),
         palette,
     );
+    if missing_name.get() && first.with_text(|text| text.trim().is_empty()) {
+        super::auth_view::FieldError("Enter your first name.".into(), palette);
+    }
+    // A keyboard action only moves focus. Creating the account still needs its own action.
+    let next = if needs_terms {
+        review_focus.clone()
+    } else if connected {
+        create_focus.clone()
+    } else {
+        first_focus.clone()
+    };
     StyledTextField(
         last,
-        InputFieldSpec::single_line("Last name (optional)").with_ime_action(ImeAction::Done),
+        InputFieldSpec::single_line("Last name (optional)")
+            .with_focus(last_focus)
+            .with_ime_action(ImeAction::Next)
+            .with_submit(advance(next)),
         Modifier::empty()
             .fill_max_width()
+            .content_description("Last name, optional")
             .test_tag("registration-last"),
         palette,
     );
@@ -87,6 +125,7 @@ pub(crate) fn RegistrationForm(
             !busy,
             Modifier::empty()
                 .fill_max_width()
+                .focus_requester(review_focus.as_requester())
                 .test_tag("registration-review"),
             move || reviewing.set(true),
         );
@@ -116,6 +155,7 @@ pub(crate) fn RegistrationForm(
         can_register,
         Modifier::empty()
             .fill_max_width()
+            .focus_requester(create_focus.as_requester())
             .test_tag("registration-submit"),
         move || {
             let revision = terms.as_ref().filter(|_| accepted.get()).cloned();
@@ -171,7 +211,7 @@ fn TermsPrompt(
                     move || {
                         Text(
                             "Terms of service",
-                            Modifier::empty(),
+                            Modifier::empty().heading(),
                             text_style(18.0, FontWeight::BOLD, palette.text_primary),
                         );
                         let uri = local_uri_handler().current();
