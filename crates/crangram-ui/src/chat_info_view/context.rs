@@ -27,8 +27,8 @@ pub(super) enum ProfilePart {
     /// The page for those who run the chat.
     Manage,
     Wallpaper,
-    Cleanup,
-    AutoDelete,
+    Cleanup(crate::presentation::HistoryReview),
+    AutoDelete(crate::presentation::HistoryReview),
 }
 
 /// The chat of a profile and what its parts act through.

@@ -140,6 +140,10 @@ fn tapping_chat_header_opens_chat_info() {
 
 fn profile() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
+    snap.accounts.active_account = Some(crangram_client::AccountKey::new(
+        crangram_mtproto::Environment::Production,
+        7,
+    ));
     snap.chat_info = Some(ChatInfoView {
         chat: CHAT,
         title: "Alice".into(),

@@ -324,12 +324,12 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Browse and jump through multiple pins | Tested | The list pages pins and opens a selected item. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) · [Client](crates/crangram-client/tests/transfers/pinned_list.rs) |
 | Dismiss a pin locally | Tested | A reader can restore the banner without unpinning for others. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) |
 | Unpin all messages | Tested | The action requires confirmation and allows retry. | [UI](crates/crangram-ui/tests/pinned_and_search.rs) |
-| Clear history by date range | Tested | The dialog hides ranges for ineligible chat types. | [UI](crates/crangram-ui/tests/history_cleanup.rs) |
+| Clear history by date range | Tested | The dialog hides ranges for ineligible chat types. A change to the account or history options cancels the review. | [UI](crates/crangram-ui/tests/history_cleanup.rs) |
 | Respond to hidden channel history | Device | A [server cutoff](https://core.telegram.org/constructor/updateChannelAvailableMessages) removes posts through the last unavailable ID. Older responses skip those posts. Check the result from a second device. | [Cleanup](crates/crangram-client/src/client/revocation.rs) |
 | Set a default auto-delete timer | Tested | Settings loads and updates the global timer. | [UI](crates/crangram-ui/tests/history_cleanup.rs) |
 | Set a timer for one chat | Tested | The chat editor checks permissions before changing the timer. The client now compares the requested period with the server update for that chat. | [UI](crates/crangram-ui/tests/history_cleanup.rs) · [Client](crates/crangram-client/tests/transfers/history_cleanup.rs) |
 | Choose who can still see selected messages | Device | The review offers only the audiences available for the full selection. Cancel keeps the selection. Verify permission changes on synthetic messages in a test group. | [Telegram](https://core.telegram.org/method/messages.deleteMessages) · [Review](crates/crangram-ui/src/message_removal.rs) · [Client](crates/crangram-client/src/client/messaging.rs) |
-| Confirm history deletion for both sides | In v0.1.20 | The confirmation shows a checkbox for deletion on both sides. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
+| Confirm history deletion for both sides | In v0.1.20 | The confirmation offers deletion on both sides. The current [client](crates/crangram-client/src/client/history_cleanup.rs) stops if revoke permission disappears. Clearing just your copy needs a separate confirmation. | [PR #129](https://github.com/samoylenkodmitry/crangram/pull/129) |
 
 </details>
 

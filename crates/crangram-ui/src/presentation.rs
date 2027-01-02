@@ -113,7 +113,8 @@ pub(crate) use channel_direct_messages_view_model::ChannelDirectMessagesViewMode
 pub(crate) use channel_feed_view_model::ChannelFeedViewModel;
 pub(crate) use chat_invites_view_model::ChatInvitesViewModel;
 pub(crate) use chat_settings_view_model::{
-    ChannelSignatureSetting, ChatSettingsViewModel, ContentProtectionSetting, PreHistorySetting,
+    ChannelSignatureSetting, ChatSettingsViewModel, ContentProtectionSetting, HistoryReview,
+    PreHistorySetting,
 };
 pub(crate) use chat_stats_view_model::ChatStatsViewModel;
 pub(crate) use chat_view_model::{ChatViewModel, ComposerMode, ForumPage, ReplyPreview};
