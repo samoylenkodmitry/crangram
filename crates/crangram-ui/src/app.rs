@@ -274,7 +274,7 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
                 is_dark: colors.is_dark,
                 reduce_transparency: appearance_prefs.reduce_transparency,
             };
-            TideSurface(move || {
+            TideSurface(crate::motion::is_motion_reduced(), move || {
                 provide_live_glass(live, || {
                     CompositionLocalProvider(
                         [

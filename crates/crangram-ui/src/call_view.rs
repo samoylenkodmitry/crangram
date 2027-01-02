@@ -24,10 +24,7 @@ use cranpose::{
     PlayerSurfaceIntake,
     prelude::{BoxWithConstraints, BoxWithConstraintsScope, ContentScale},
 };
-use cranpose_animation::{
-    AnimationSpec, RepeatMode, StartOffset, animateColorAsState, animateFloatAsState,
-    infiniteRepeatable, rememberInfiniteTransition,
-};
+use cranpose_animation::{animateColorAsState, animateFloatAsState};
 use cranpose_coroflow::{Handle, StateFlowCollect};
 #[cfg(feature = "video")]
 use cranpose_services::VideoRotation;
@@ -865,18 +862,8 @@ fn CallAvatarWithPulse(
         Modifier::empty().size_points(164.0, 164.0),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || {
-            if ringing {
-                let transition = rememberInfiniteTransition("incoming call");
-                let progress = transition.animateFloat(
-                    0.0,
-                    1.0,
-                    infiniteRepeatable(
-                        AnimationSpec::linear(PULSE_CYCLE_MS),
-                        RepeatMode::Restart,
-                        StartOffset::default(),
-                    ),
-                    "ring expansion",
-                );
+            if ringing && crate::motion::continuous_motion() {
+                let progress = crate::motion::rememberBeat(PULSE_CYCLE_MS);
                 Canvas(
                     Modifier::empty()
                         .fill_max_size()

@@ -3,13 +3,13 @@
 use std::{
     cell::{Cell, RefCell},
     rc::Rc,
-    time::Duration,
 };
 
 use cranpose::{liquid::LiquidMotion, prelude::*, text::FontWeight};
 use cranpose_animation::{
-    AnimationSpec, AnimationType, Easing, animate_float_as_state_with_initial, animateColorAsState,
-    animateFloatAsState, tween,
+    AnimationSpec, AnimationType, Easing, RepeatMode, StartOffset,
+    animate_float_as_state_with_initial, animateColorAsState, animateFloatAsState,
+    infiniteRepeatable, rememberInfiniteTransition, tween,
 };
 use cranpose_ui_graphics::{TransformOrigin, accessibility::platform_accessibility_options};
 
@@ -44,6 +44,25 @@ pub(crate) fn is_motion_reduced() -> bool {
     platform_accessibility_options().reduce_motion
         || USER_REDUCE_MOTION.with(Cell::get)
         || power_reduced
+}
+
+/// Let the composition retire running effects when an in-app or power setting changes.
+pub(crate) fn local_reduced_motion() -> CompositionLocal<bool> {
+    thread_local! {
+        static REDUCED: std::cell::OnceCell<CompositionLocal<bool>> = const { std::cell::OnceCell::new() };
+    }
+    REDUCED.with(|slot| {
+        slot.get_or_init(|| compositionLocalOf(is_motion_reduced))
+            .clone()
+    })
+}
+
+pub(crate) fn foreground() -> bool {
+    cranpose_coroflow::is_active_for(local_lifecycle_state().current(), LifecycleState::Resumed)
+}
+
+pub(crate) fn continuous_motion() -> bool {
+    foreground() && !local_reduced_motion().current()
 }
 
 pub(crate) fn local_autoplay() -> CompositionLocal<crangram_client::MediaAutoplay> {
@@ -283,24 +302,20 @@ pub(crate) fn gliding(modifier: Modifier, index: usize, order: RowOrder) -> Modi
 
 /// Pops a value that changes in place, such as a counter.
 #[composable]
-pub(crate) fn popping<K: PartialEq + Clone + 'static>(modifier: Modifier, value: K) -> Modifier {
-    if is_motion_reduced() {
+pub(crate) fn popping(modifier: Modifier, value: u32) -> Modifier {
+    if !continuous_motion() {
         return modifier;
     }
-    let seen = rememberMutableStateOf(|| value.clone());
-    let kick = rememberMutableStateOf(|| 0.0_f32);
-    let scale = animateFloatAsState(kick.get(), LiquidMotion::bouncy(), "pop");
-    LaunchedEffect(value.clone(), async move |_| {
-        if seen.get_non_reactive() == value {
-            return;
-        }
-        seen.set(value);
-        kick.set(1.0);
-        delay(Duration::from_millis(90)).await;
-        kick.set(0.0);
+    // The first badge has its own entrance. A replacement gets one pulse,
+    // even when another count arrives before the previous spring settles.
+    let appeared = remember(|| Cell::new(false)).with(|seen| seen.replace(true));
+    let progress = key(value, move || {
+        let start = if appeared { 0.0 } else { 1.0 };
+        animate_float_as_state_with_initial(start, 1.0, LiquidMotion::snappy(), "pop")
     });
     modifier.graphics_layer(move || {
-        let scale = 1.0 + 0.26 * scale.get();
+        let phase = progress.get().clamp(0.0, 1.0);
+        let scale = 1.0 + 0.26 * (4.0 * phase * (1.0 - phase));
         GraphicsLayer {
             scale_x: scale,
             scale_y: scale,
@@ -309,22 +324,22 @@ pub(crate) fn popping<K: PartialEq + Clone + 'static>(modifier: Modifier, value:
     })
 }
 
-/// A value that runs from 0 to 1 again and again. It ticks on a timer, so a small pulse never
-/// makes the app draw at the full rate of the display.
+/// The frame clock owns the phase. Removing the transition also removes the frame request.
 #[composable]
-pub(crate) fn rememberBeat(period: Duration) -> State<f32> {
-    const TICK: Duration = Duration::from_millis(33);
-    let beat = rememberMutableStateOf(|| 0.0_f32);
-    let running =
-        local_lifecycle_state().current() == LifecycleState::Resumed && !is_motion_reduced();
-    LaunchedEffect((period, running), async move |_| {
-        while running {
-            delay(TICK).await;
-            let next = beat.get_non_reactive() + TICK.as_secs_f32() / period.as_secs_f32();
-            beat.set(next % 1.0);
-        }
-    });
-    beat.as_state()
+pub(crate) fn rememberBeat(period_ms: u64) -> State<f32> {
+    if !continuous_motion() {
+        return rememberMutableStateOf(|| 0.0_f32).as_state();
+    }
+    rememberInfiniteTransition("indicator").animateFloat(
+        0.0,
+        1.0,
+        infiniteRepeatable(
+            AnimationSpec::linear(period_ms),
+            RepeatMode::Restart,
+            StartOffset::default(),
+        ),
+        "phase",
+    )
 }
 
 /// The time a colour takes to change with the theme or a selection.
@@ -375,7 +390,7 @@ pub(crate) fn rememberLatest<T: Clone + PartialEq + 'static>(value: Option<T>) -
 /// Lets an emblem drift up and down while its screen waits.
 #[composable]
 pub(crate) fn floating(modifier: Modifier) -> Modifier {
-    let beat = rememberBeat(Duration::from_millis(5200));
+    let beat = rememberBeat(5200);
     modifier.graphics_layer(move || {
         let turn = beat.get() * std::f32::consts::TAU;
         GraphicsLayer {
@@ -451,7 +466,7 @@ fn SizedCountBadge(count: u32, fill: Color, ink: Color, text: f32) {
 /// Three dots that rise one after another while somebody types.
 #[composable]
 pub(crate) fn TypingDots(color: Color) {
-    let beat = rememberBeat(Duration::from_millis(1100));
+    let beat = rememberBeat(1100);
     Canvas(Modifier::empty().size_points(17.0, 9.0), move |scope| {
         let beat = beat.get();
         for dot in 0..3_u8 {

@@ -761,7 +761,7 @@ pub(crate) fn ConnectionDot(status: ConnectionStatus, palette: CrangramPalette) 
 /// A dot that sends out rings while something goes on.
 #[composable]
 pub(crate) fn PulseDot(color: Color, size: f32) {
-    let beat = rememberBeat(Duration::from_millis(1400));
+    let beat = rememberBeat(1400);
     Canvas(Modifier::empty().size_points(size, size), move |scope| {
         let beat = beat.get();
         let middle = Point::new(size * 0.5, size * 0.5);
