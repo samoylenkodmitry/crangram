@@ -3,6 +3,7 @@
 mod account_lifecycle;
 mod accounts;
 mod admin_log;
+mod antispam;
 mod appearance_prefs;
 mod archive_snooze;
 mod auth;
@@ -1016,10 +1017,7 @@ pub(crate) enum PendingRpc {
     DeleteAccount {
         seq: u64,
     },
-    AdminLogConfig {
-        chat: ChatId,
-        generation: u64,
-    },
+    AntiSpamConfig(antispam::Request),
     GetAdminLogFull {
         chat: ChatId,
         generation: u64,
@@ -1153,7 +1151,7 @@ pub(crate) enum PendingRpc {
     },
     ToggleAntiSpam {
         chat: ChatId,
-        setting: admin_log::AntiSpamSetting,
+        setting: antispam::AntiSpamSetting,
     },
     ReportAntiSpamFalsePositive {
         chat: ChatId,
@@ -1679,6 +1677,7 @@ pub struct TelegramClient {
     pub(crate) ai_assist: crate::AiAssistState,
     pub(crate) stories: stories::StoriesStore,
     pub(crate) group_moderation: crate::GroupModerationState,
+    moderation_antispam_generation: u64,
     pub(crate) moderation_user_cache: HashMap<i64, i64>,
     pub(crate) member_actions: crate::MemberActionsState,
     pub(crate) member_actions_user_cache: HashMap<i64, i64>,
@@ -2186,6 +2185,7 @@ impl TelegramClient {
             ai_assist: crate::AiAssistState::default(),
             stories: stories::StoriesStore::default(),
             group_moderation: crate::GroupModerationState::default(),
+            moderation_antispam_generation: 0,
             moderation_user_cache: HashMap::new(),
             member_actions: crate::MemberActionsState::default(),
             member_actions_user_cache: HashMap::new(),
@@ -4336,12 +4336,7 @@ impl TelegramClient {
                 page,
             } => stories::handle_load_viewers(self, peer, story_id, page),
             ClientCommand::SetChannelAntiSpam { chat, enabled } => {
-                let setting = if enabled {
-                    admin_log::AntiSpamSetting::Enabled
-                } else {
-                    admin_log::AntiSpamSetting::Disabled
-                };
-                admin_log::handle_set_antispam(self, chat, setting);
+                admin_log::handle_set_antispam(self, chat, enabled.into());
             }
             ClientCommand::ReportAntiSpamFalsePositive { chat, msg_id } => {
                 admin_log::handle_report_false_positive(self, chat, msg_id);
@@ -6290,9 +6285,7 @@ impl TelegramClient {
             PendingRpc::DeleteAccount { seq } => {
                 account_lifecycle::on_delete_account_result(self, seq, body);
             }
-            PendingRpc::AdminLogConfig { chat, generation } => {
-                admin_log::on_config_result(self, chat, generation, body);
-            }
+            PendingRpc::AntiSpamConfig(request) => antispam::finish(self, request, body),
             PendingRpc::GetAdminLogFull { chat, generation } => {
                 admin_log::on_full_result(self, chat, generation, body);
             }
@@ -7814,7 +7807,7 @@ impl TelegramClient {
                 account_lifecycle::on_delete_account_error(self, seq, &error);
                 return;
             }
-            PendingRpc::AdminLogConfig { .. } => return,
+            PendingRpc::AntiSpamConfig(_) => return,
             PendingRpc::GetAdminLogFull { chat, generation } => {
                 admin_log::on_load_error(self, chat, generation, &error);
                 return;

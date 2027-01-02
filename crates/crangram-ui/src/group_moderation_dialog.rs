@@ -62,6 +62,7 @@ pub(crate) fn GroupModerationDialog(
         }
         if let Some(id) = confirm_transfer.get()
             && (!current.is_creator
+                || current.antispam_user_id == Some(id)
                 || !current
                     .admins
                     .iter()
@@ -431,7 +432,30 @@ fn AdminsSection(
     vm: Handle<GroupModerationViewModel>,
     palette: CrangramPalette,
 ) {
-    if state.admins.is_empty() {
+    let bot = state.antispam_user_id;
+    if let Some(id) = bot {
+        Column(
+            Modifier::empty()
+                .fill_max_width()
+                .background(palette.surface_elevated)
+                .rounded_corners(12.0)
+                .padding(10.0)
+                .test_tag(format!("mod-native-antispam-{id}")),
+            ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
+            move || {
+                Text(
+                    "Telegram Anti-Spam",
+                    Modifier::empty(),
+                    text_style(13.5, FontWeight::SEMI_BOLD, palette.text_primary),
+                );
+                Text(
+                    "Telegram automatically removes suspected spam. You can review deletions in the admin log.",
+                    Modifier::empty(),
+                    text_style(12.0, FontWeight::NORMAL, palette.text_muted),
+                );
+            },
+        );
+    } else if state.admins.is_empty() {
         Text(
             "No administrators loaded.",
             Modifier::empty(),
@@ -440,7 +464,12 @@ fn AdminsSection(
         return;
     }
     let can_transfer = state.is_creator && !state.busy;
-    for entry in state.admins.iter().cloned() {
+    for entry in state
+        .admins
+        .iter()
+        .filter(|admin| Some(admin.user_id) != bot)
+        .cloned()
+    {
         let can_edit_admins =
             state.can_add_admins && !state.busy && state.self_user_id != Some(entry.user_id);
         key(entry.user_id, move || {
