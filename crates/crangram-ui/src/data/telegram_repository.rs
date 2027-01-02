@@ -312,7 +312,38 @@ fn reactions_slice_from(snap: &AppSnapshot) -> ReactionsSlice {
     }
 }
 
+/// Identifies one uninterrupted foreground account. A rapid switch away and back
+/// must invalidate old actions even when the UI sees only the last snapshot.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct AccountVisit {
+    account: Option<crangram_client::AccountKey>,
+    pub(crate) authorized: bool,
+    revision: u64,
+}
+
+impl AccountVisit {
+    fn new(snapshot: &AppSnapshot) -> Self {
+        Self {
+            account: snapshot.accounts.active_account,
+            authorized: matches!(snapshot.auth, AuthStage::Authorized),
+            revision: 0,
+        }
+    }
+
+    fn advance(self, snapshot: &AppSnapshot) -> Self {
+        let next = Self::new(snapshot);
+        if self.account == next.account && self.authorized == next.authorized {
+            return self;
+        }
+        Self {
+            revision: self.revision.wrapping_add(1),
+            ..next
+        }
+    }
+}
+
 struct TelegramRepositoryInner {
+    visit: MutableStateFlow<AccountVisit>,
     client: RefCell<Option<TelegramClient>>,
     auth: MutableStateFlow<AuthSlice>,
     connection: MutableStateFlow<ConnectionStatus>,
@@ -398,6 +429,8 @@ struct TelegramRepositoryInner {
 
 #[derive(Clone)]
 pub(crate) struct TelegramRepository {
+    // The app driver owns the unscoped repository. Screens carry their original visit.
+    origin: Option<AccountVisit>,
     inner: Rc<TelegramRepositoryInner>,
     #[cfg(feature = "preview")]
     observer: crate::preview::PreviewCommands,
@@ -479,9 +512,11 @@ impl TelegramRepository {
         let deep_link_preview = client.snapshot_ref().deep_link_preview.clone();
         let transcribe_translate = client.snapshot_ref().transcribe_translate.clone();
         Self {
+            origin: None,
             #[cfg(feature = "preview")]
             observer: crate::preview::PreviewCommands::default(),
             inner: Rc::new(TelegramRepositoryInner {
+                visit: MutableStateFlow::new(AccountVisit::new(client.snapshot_ref())),
                 client: RefCell::new(Some(client)),
                 auth: MutableStateFlow::new(auth),
                 connection: MutableStateFlow::new(connection),
@@ -574,8 +609,10 @@ impl TelegramRepository {
         observer: crate::preview::PreviewCommands,
     ) -> Self {
         Self {
+            origin: None,
             observer,
             inner: Rc::new(TelegramRepositoryInner {
+                visit: MutableStateFlow::new(AccountVisit::new(&initial)),
                 client: RefCell::new(None),
                 auth: MutableStateFlow::new(auth_slice_from(&initial)),
                 connection: MutableStateFlow::new(initial.connection.clone()),
@@ -803,11 +840,30 @@ impl TelegramRepository {
         Some(signal)
     }
 
+    pub(crate) fn visit(&self) -> StateFlow<AccountVisit> {
+        self.inner.visit.as_state_flow()
+    }
+
+    pub(super) fn for_visit(&self, visit: AccountVisit) -> Self {
+        Self {
+            origin: Some(visit),
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn dispatch(&self, cmd: ClientCommand) {
         let _ = self.dispatch_with_feedback(cmd);
     }
 
     pub(crate) fn dispatch_with_feedback(&self, cmd: ClientCommand) -> DispatchFeedback {
+        // A coroutine, IME action or file picker can finish between the client
+        // publishing the new account and Cranpose disposing the previous view.
+        if self
+            .origin
+            .is_some_and(|visit| visit != self.inner.visit.value())
+        {
+            return DispatchFeedback::KeepDraft;
+        }
         if let ClientCommand::Sponsored(key, crangram_client::SponsoredAction::Viewed) = &cmd
             && !self.inner.viewed_sponsor.borrow_mut().insert(key.clone())
         {
@@ -863,6 +919,14 @@ impl TelegramRepository {
         dirty: DirtySlices,
         client: Option<&TelegramClient>,
     ) -> Option<MediaExport> {
+        // Revoke commands from previous views before publishing any account data.
+        if dirty.intersects(DirtySlices::AUTH.union(DirtySlices::PROFILE)) {
+            let current = self.inner.visit.value();
+            let next = current.advance(snap);
+            if current != next {
+                self.inner.visit.set(next);
+            }
+        }
         if dirty.intersects(DirtySlices::AUTH.union(DirtySlices::MESSAGES))
             && let Some(client) = client
         {

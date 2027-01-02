@@ -1209,6 +1209,94 @@ fn with_voice_search(
     run(&mut robot, &time, &backend, &requests);
 }
 
+#[test]
+fn search_closes_back_to_a_keyboard_operable_search_button() {
+    use cranpose::prelude::Key;
+    with_voice_search(|robot, time, _, _| {
+        key(robot, Key::Escape);
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_tag("open-search-btn").assert_exists();
+        assert!(!robot.find_by_tag("search-dictation-btn").exists());
+        key(robot, Key::Enter);
+        time.run_current();
+        robot.wait_for_motion();
+        robot.find_by_tag("dialog-search-input").assert_exists();
+        assert!(robot.shell_mut().on_paste("back in search"));
+    });
+}
+
+#[test]
+fn changing_accounts_closes_dictation_and_rejects_the_previous_search_before_recomposition() {
+    let _serial = SPEECH_TEST
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let backend = Arc::new(StubSpeechBackend::default());
+    set_platform_speech(Some(Arc::clone(&backend) as _));
+    let _guard = SpeechGuard;
+    let time = Rc::new(coroflow::TestScheduler::new());
+    let mut snap = conversation();
+    snap.active_chat = None;
+    let first = crangram_client::AccountKey::new(Environment::Production, 9);
+    let second = crangram_client::AccountKey::new(Environment::Test, 9);
+    snap.accounts.active_account = Some(first);
+    let snapshots = MutableStateFlow::new(snap.clone());
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&requests);
+    let commands = PreviewCommands::new(move |cmd| {
+        if let ClientCommand::Search(text) = cmd
+            && !text.is_empty()
+        {
+            sink.borrow_mut().push(text);
+        }
+    })
+    .with_snapshots(snapshots.as_state_flow());
+    let mut robot = render_commands(snap.clone(), commands, Some(Rc::clone(&time)));
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("open-search-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("search-dictation-btn").click());
+    time.run_current();
+    let old = SpeechSession::current().expect("first account is listening");
+    old.publish(SpeechEvent::PartialTranscript("private speech".into()));
+    time.run_current();
+    robot.wait_for_motion();
+    robot.find_by_text("private speech").assert_exists();
+
+    snap.accounts.active_account = Some(second);
+    snapshots.set(snap.clone());
+    time.run_current();
+    robot.wait_for_motion();
+    assert!(!old.is_current());
+    assert_eq!(backend.cancels.load(Ordering::Acquire), 1);
+    old.publish(SpeechEvent::FinalTranscript("private speech".into()));
+    robot.find_by_tag("open-search-btn").assert_exists();
+    assert!(robot.find_by_tag("open-search-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("private text"));
+    time.run_current();
+
+    // Complete both changes before rendering the next frame. The debounced
+    // command still belongs to the first visit to the second account.
+    snap.accounts.active_account = Some(first);
+    snapshots.set(snap.clone());
+    time.run_current();
+    snap.accounts.active_account = Some(second);
+    snapshots.set(snap);
+    time.run_current();
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert!(requests.borrow().is_empty());
+    robot.find_by_tag("open-search-btn").assert_exists();
+    assert!(robot.find_by_tag("open-search-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("new search"));
+    time.advance_until_idle();
+    robot.wait_for_motion();
+    assert_eq!(&*requests.borrow(), &["new search"]);
+}
+
 fn activate_speech_action(robot: &mut support::Robot, expected: &str) {
     let tree =
         cranpose_testing::placed_semantics_from_shell(robot.shell_mut()).expect("search screen");
