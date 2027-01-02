@@ -5296,6 +5296,7 @@ impl TelegramClient {
             messaging::prune_typing(self, now_ms);
             mutes::tick_expired(self, (now_ms / 1000) as i32);
             slow_mode::expire(self, now_ms);
+            stories::tray::expire(self, now_ms);
             group_call_stream::policy::expire(self, now_ms);
             if self.group_ephemeral.prune_expired((now_ms / 1000) as i64) {
                 self.mark_dirty_slices(DirtySlices::MESSAGES);

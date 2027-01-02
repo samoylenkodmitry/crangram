@@ -436,6 +436,20 @@ pub struct PeerStoriesTrayItem {
 }
 
 impl PeerStoriesTrayItem {
+    /// The current incoming stream, even when earlier photos remain unread.
+    /// Opening the card is separate from joining the broadcast.
+    #[must_use]
+    pub fn live_story(&self) -> Option<StoryBroadcast> {
+        if self.is_self {
+            return None;
+        }
+        self.stories
+            .iter()
+            .filter_map(StoryEntry::broadcast)
+            .filter(|story| story.peer == self.peer)
+            .max_by_key(|story| story.target.id)
+    }
+
     /// Returns whether this peer has at least one unread story.
     #[must_use]
     pub fn has_unread(&self) -> bool {

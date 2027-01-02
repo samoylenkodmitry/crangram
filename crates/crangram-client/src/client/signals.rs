@@ -40,6 +40,7 @@ impl TelegramClient {
             .map(|&at| countdown(at, now))
             .chain(self.typing_labels.values().map(|(_, at)| *at))
             .chain(self.slow_mode.next_expiry())
+            .chain(super::stories::tray::next_expiry(self))
             .chain(super::group_call_stream::policy::next_expiry(self))
             .chain(self.mutes.next_expiry().map(|at| at.saturating_mul(1000)))
             .chain(

@@ -409,7 +409,8 @@ pub(crate) fn on_load_room_result(
     let watching = c.group_call.watching_story;
     if let Some(story) = watching {
         match &resp.call {
-            enums::GroupCall::Discarded(_) => {
+            enums::GroupCall::Discarded(call) => {
+                super::stories::tray::discarded(c, Some(story.peer), call.id);
                 listener::end(c);
                 return;
             }
@@ -1067,6 +1068,13 @@ fn broadcast_end(c: &mut TelegramClient, id: i64) {
 pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::UpdateGroupCall) {
     if u.live_story {
         super::story_extras::live::call_update(c, u);
+        if let enums::GroupCall::Discarded(call) = &u.call {
+            super::stories::tray::discarded(
+                c,
+                u.peer.as_ref().map(|p| peer_to_chat_id(p)),
+                call.id,
+            );
+        }
         let Some(story) = c.group_call.watching_story else {
             return;
         };
