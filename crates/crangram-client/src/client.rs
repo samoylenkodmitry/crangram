@@ -643,6 +643,7 @@ pub(crate) enum PendingRpc {
     BusinessLinks(u64, business_links::Operation),
     StarsBalance(u64),
     AccountLimits(u64),
+    LiveCommentPolicy,
     StarsHistory(u64),
     StarsSubscriptions(u64),
     SubscriptionChange(i64),
@@ -5254,6 +5255,7 @@ impl TelegramClient {
             messaging::prune_typing(self, now_ms);
             mutes::tick_expired(self, (now_ms / 1000) as i32);
             slow_mode::expire(self, now_ms);
+            group_call_stream::policy::expire(self, now_ms);
             if self.group_ephemeral.prune_expired((now_ms / 1000) as i64) {
                 self.mark_dirty_slices(DirtySlices::MESSAGES);
             }
@@ -5762,6 +5764,7 @@ impl TelegramClient {
             }
             PendingRpc::Websites(request) => websites::receive(self, request, body),
             PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, Some(body)),
+            PendingRpc::LiveCommentPolicy => group_call_stream::policy::received(self, body),
             PendingRpc::SponsoredList(chat) => sponsored::receive(self, chat, body),
             PendingRpc::SponsoredVideo(chat) => sponsored::video::receive(self, chat, body),
             PendingRpc::SponsoredReport(key) => sponsored::report_result(self, &key, body),
@@ -7465,6 +7468,7 @@ impl TelegramClient {
                 return;
             }
             PendingRpc::AccountLimits(seq) => account_limits::finish(self, seq, None),
+            PendingRpc::LiveCommentPolicy => return,
             // Optional placements cannot turn a healthy chat into a failed channel.
             PendingRpc::SponsoredList(_)
             | PendingRpc::SponsoredVideo(_)

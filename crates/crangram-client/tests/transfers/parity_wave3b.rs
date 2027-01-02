@@ -836,7 +836,14 @@ fn check_stream_comments(admin: bool) {
                 .to_bytes(),
             );
         }
+        if functions::help::GetAppConfig::from_bytes(body).is_ok() {
+            return super::account_limits::config(&[
+                ("group_call_message_length_limit", 16.0),
+                ("group_call_message_ttl", 90.0),
+            ]);
+        }
         if let Ok(req) = functions::phone::SendGroupCallMessage::from_bytes(body) {
+            assert_eq!(req.message.text, "Привет 🌍");
             lock(&paid_ref).push(req.allow_paid_stars);
             let update = enums::Update::GroupCallMessage(types::UpdateGroupCallMessage {
                 call: req.call,
@@ -851,16 +858,12 @@ fn check_stream_comments(admin: bool) {
                     paid_message_stars: None,
                 },
             });
-            return Reply::Result(
-                enums::Updates::Updates(Box::new(types::Updates {
-                    updates: vec![update],
-                    users: vec![],
-                    chats: vec![],
-                    date: now,
-                    seq: 1,
-                }))
-                .to_bytes(),
-            );
+            let mut delayed = update.clone();
+            if let enums::Update::GroupCallMessage(event) = &mut delayed {
+                event.message.id = 70;
+                event.message.date = now - 91;
+            }
+            return Reply::Result(server_updates(now, vec![delayed, update]));
         }
         if let Ok(req) = functions::phone::DeleteGroupCallMessages::from_bytes(body) {
             lock(&del_ref).extend(req.messages.iter().copied());
@@ -894,7 +897,25 @@ fn check_stream_comments(admin: bool) {
         chat: Some(ChatId::Channel(chan_id)),
         call_ref,
     });
-    assert!(s.tick_until(|c| c.snapshot_ref().group_call.room.is_some()));
+    assert!(s.tick_until(|c| {
+        let state = &c.snapshot_ref().group_call;
+        state.room.is_some()
+            && state.comment_policy.characters == Some(16)
+            && state.comment_policy.lifetime_secs == Some(90)
+    }));
+    s.client.dispatch(ClientCommand::SendGroupCallComment {
+        call: call_ref,
+        text: "🌍".repeat(17),
+    });
+    s.client.tick();
+    assert!(
+        s.client
+            .snapshot_ref()
+            .group_call
+            .error
+            .as_ref()
+            .is_some_and(|err| err.contains("16"))
+    );
 
     // Send a free live comment and moderate/delete it.
     let other = GroupCallRef {
@@ -907,7 +928,7 @@ fn check_stream_comments(admin: bool) {
     });
     s.client.dispatch(ClientCommand::SendGroupCallComment {
         call: call_ref,
-        text: "Hello live stream!".into(),
+        text: "Привет 🌍".into(),
     });
     assert!(s.tick_until(|c| {
         c.snapshot_ref()
@@ -1058,6 +1079,12 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
             live_ref.store(req.send_paid_messages_stars.is_none(), Ordering::SeqCst);
             return Reply::Result(empty_updates(now));
         }
+        if functions::help::GetAppConfig::from_bytes(body).is_ok() {
+            return super::account_limits::config(&[
+                ("group_call_message_length_limit", 16.0),
+                ("group_call_message_ttl", 90.0),
+            ]);
+        }
         if let Ok(req) = functions::stories::GetPeerStories::from_bytes(body) {
             assert!(matches!(req.peer, enums::InputPeer::Self_(_)));
             let story = super::stories::broadcast_story(
@@ -1201,7 +1228,11 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
                 .stories
                 .live_story
                 .as_ref()
-                .is_some_and(|l| l.phase == LiveStoryPhase::Live && l.target == Some(target))
+                .is_some_and(|l| {
+                    l.phase == LiveStoryPhase::Live
+                        && l.target == Some(target)
+                        && l.comment_policy.characters == Some(16)
+                })
     }));
     s.client.dispatch(ClientCommand::EndLiveStory {
         target: LiveStoryTarget {
@@ -1212,8 +1243,22 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
     });
     s.client.dispatch(ClientCommand::SendLiveStoryComment {
         target,
+        text: "ж".repeat(17),
+    });
+    s.client.tick();
+    assert!(
+        s.client
+            .snapshot_ref()
+            .stories
+            .publish_error
+            .as_ref()
+            .is_some_and(|err| err.contains("16"))
+    );
+    s.client.dispatch(ClientCommand::SendLiveStoryComment {
+        target,
         text: "Rejected".into(),
     });
+    s.client.tick();
     assert!(s.tick_until(|c| {
         let state = &c.snapshot_ref().stories;
         state.publish_error.is_some()

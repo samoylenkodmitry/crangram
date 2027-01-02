@@ -938,6 +938,7 @@ fn ActiveRoomBody(
             crate::group_call_stream_ui::LiveStreamCommentsCard(
                 room.clone(),
                 receipt,
+                state.comment_policy,
                 busy,
                 vm,
                 palette,

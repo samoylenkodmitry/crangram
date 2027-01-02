@@ -434,6 +434,7 @@ pub(crate) fn on_load_room_result(
                 c.chat_group_calls.insert(chat.stable_key(), room.call_ref);
             }
             c.group_call.room = Some(room);
+            super::group_call_stream::policy::load(c);
             refresh_active_chat_call(c);
             c.mark_dirty_slices(DirtySlices::CALL);
             if should_load_channels {
@@ -863,6 +864,7 @@ pub(crate) fn on_update_settings_result(
             }
         }
         c.group_call.status_message = Some("Room settings updated".into());
+        super::group_call_stream::policy::load(c);
     }
     c.mark_dirty_slices(DirtySlices::CALL);
 }
@@ -1077,6 +1079,7 @@ pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::Updat
                 super::room_audio::stop(c);
                 c.group_connection = None;
                 c.group_call.room = Some(room);
+                super::group_call_stream::policy::load(c);
             }
             refresh_active_chat_call(c);
             c.mark_dirty_slices(DirtySlices::CALL);

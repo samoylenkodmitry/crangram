@@ -2,7 +2,8 @@
 
 use crangram_client::{
     ActiveGroupCall, GroupCallCommentItem, GroupCallCommentModeration, GroupCallKind,
-    GroupCallSettingsAction, RoomMessagesPolicy, RtmpKeyVisibility, RtmpUrlAction,
+    GroupCallSettingsAction, LiveCommentPolicy, RoomMessagesPolicy, RtmpKeyVisibility,
+    RtmpUrlAction,
 };
 use cranpose::{
     prelude::{
@@ -25,13 +26,13 @@ use crate::{
 pub(crate) fn LiveStreamCommentsCard(
     room: ActiveGroupCall,
     receipt: Option<i64>,
+    policy: LiveCommentPolicy,
     busy: bool,
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
 ) {
     let comment_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let can_manage = room.can_manage;
-    let submitted = crate::group_call_dialog::rememberCommentSubmission(comment_field, receipt);
     let call = room.call_ref;
     let viewer = vm.get().self_user_id();
     let enabled = room.messages_enabled;
@@ -112,45 +113,88 @@ pub(crate) fn LiveStreamCommentsCard(
                     LiveCommentRow(item, call, can_delete, busy, vm, palette);
                 }
             }
-            {
-                let ready = !busy && !comment_field.text().trim().is_empty();
-                let submitted = submitted.clone();
-                let submit = Callback::new(move || {
-                    let draft = comment_field.text();
-                    if !ready || draft.trim().is_empty() {
-                        return;
-                    }
-                    submitted.call();
-                    vm.get().on_send_comment(call, draft);
-                });
-                Row(
-                    Modifier::empty().fill_max_width(),
-                    RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
-                        .vertical_alignment(VerticalAlignment::CenterVertically),
-                    move || {
-                        StyledTextField(
-                            comment_field,
-                            InputFieldSpec::single_line("Write a live comment…")
-                                .with_ime_action(ImeAction::Send)
-                                .with_submit(submit.clone()),
-                            Modifier::empty()
-                                .weight(1.0)
-                                .test_tag("group-call-comment-input"),
-                            palette,
-                        );
-                        let send = submit.clone();
-                        PillButtonEnabled(
-                            "Send".to_owned(),
-                            palette.accent,
-                            palette.text_on_accent,
-                            ready,
-                            Modifier::empty().test_tag("group-call-comment-send"),
-                            move || send.call(),
-                        );
-                    },
-                );
-            }
+            LiveCommentField(
+                comment_field,
+                policy,
+                receipt,
+                busy,
+                CommentSurface::Room,
+                palette,
+                move |draft| vm.get().on_send_comment(call, draft),
+            );
+        },
+    );
+}
+
+pub(crate) enum CommentSurface {
+    Room,
+    Story,
+}
+
+#[composable]
+pub(crate) fn LiveCommentField(
+    field: TextFieldState,
+    policy: LiveCommentPolicy,
+    receipt: Option<i64>,
+    busy: bool,
+    surface: CommentSurface,
+    palette: CrangramPalette,
+    send: impl Fn(String) + 'static,
+) {
+    let (hint, input_tag, button_tag) = match surface {
+        CommentSurface::Room => (
+            "Write a live comment…",
+            "group-call-comment-input",
+            "group-call-comment-send",
+        ),
+        CommentSurface::Story => (
+            "Post live chat overlay message…",
+            "live-story-comment-input",
+            "live-story-comment-send",
+        ),
+    };
+    let submitted = crate::group_call_dialog::rememberCommentSubmission(field, receipt);
+    let text = field.text();
+    let overflow = policy.overflow(&text);
+    let ready = !busy && overflow.is_none() && !text.trim().is_empty();
+    if let Some((length, limit)) = overflow {
+        Text(
+            format!("{length} of {limit} characters. Shorten the comment to send it."),
+            Modifier::empty().test_tag("live-comment-length-warning"),
+            text_style(12.0, FontWeight::NORMAL, palette.danger_red),
+        );
+    }
+    let submit = Callback::new(move || {
+        let draft = field.text();
+        if busy || draft.trim().is_empty() || policy.overflow(&draft).is_some() {
+            return;
+        }
+        submitted.call();
+        send(draft);
+    });
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            StyledTextField(
+                field,
+                InputFieldSpec::single_line(hint)
+                    .with_ime_action(ImeAction::Send)
+                    .with_submit(submit.clone()),
+                Modifier::empty().weight(1.0).test_tag(input_tag),
+                palette,
+            );
+            let submit = submit.clone();
+            PillButtonEnabled(
+                "Send".to_owned(),
+                palette.accent,
+                palette.text_on_accent,
+                ready,
+                Modifier::empty().test_tag(button_tag),
+                move || submit.call(),
+            );
         },
     );
 }

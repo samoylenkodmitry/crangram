@@ -121,6 +121,7 @@ pub(super) fn finish(c: &mut TelegramClient, seq: u64, body: Option<&[u8]>) {
     let state = match body.and_then(|bytes| AppConfig::from_bytes(bytes).ok()) {
         Some(AppConfig::AppConfig(config)) => match config.config {
             JsonValue::JsonObject(object) => {
+                super::group_call_stream::policy::apply(c, &object.value);
                 plans.standard = crate::FolderLimits::parse(&object.value, "default");
                 plans.premium = crate::FolderLimits::parse(&object.value, "premium");
                 crate::account_limits::comparison(&object.value, premium)
