@@ -10,7 +10,7 @@ use crangram_client::{
     AudioQueueState, AudioQueueTrack, AudioStepTrigger, EphemeralMediaViewer, MediaStream,
     model::{ChatId, ChatMessage, ClientCommand, MessageAttachment, SharedBytes},
     persist_account_queue, restore_account_queue,
-    storage::{OGG_MIME, playable_mime},
+    storage::{OGG_MIME, animation_mime, playable_mime},
 };
 
 use super::media_target::{Completion, MediaTarget, PendingClip, TimedPreview, find_message};
@@ -43,6 +43,14 @@ pub(crate) struct AudioPlayRequest {
 }
 
 #[derive(Clone, PartialEq)]
+pub(crate) enum GifSource {
+    Loading,
+    Missing,
+    Cached(SharedBytes),
+    Stream(MediaStream),
+}
+
+#[derive(Clone, PartialEq)]
 pub(crate) struct ActiveVideo {
     pub(crate) cursor: VideoCursor,
     pub(crate) automatic_quality: bool,
@@ -50,7 +58,7 @@ pub(crate) struct ActiveVideo {
     pub(crate) title: String,
     pub(crate) mime_type: String,
     pub(crate) thumb_bytes: Option<SharedBytes>,
-    pub(crate) is_gif: bool,
+    pub(crate) animation: Option<GifSource>,
     pub(crate) duration_secs: i32,
 }
 
@@ -285,7 +293,7 @@ impl MediaPlayerViewModel {
                             && player
                                 .active_video
                                 .as_ref()
-                                .is_some_and(|item| !item.is_gif)
+                                .is_some_and(|item| item.animation.is_none())
                     }),
                 }
             },
@@ -627,27 +635,51 @@ impl MediaPlayerViewModel {
     pub(crate) fn on_open_video_fullscreen(
         &self,
         req: VideoPlayRequest,
-        reader: Option<MediaStream>,
+        source: Option<GifSource>,
     ) {
-        self.open_video(req, None, reader);
+        self.open_video(req, None, source);
     }
 
     fn open_video(
         &self,
         req: VideoPlayRequest,
         position: Option<Duration>,
-        reader: Option<MediaStream>,
+        source: Option<GifSource>,
     ) {
         if self.private_playback() {
             return;
         }
-        let stream = reader
-            .filter(|stream| {
-                req.is_gif
-                    && stream.is_of(req.chat, req.message_id)
-                    && u64::try_from(req.size_bytes).ok() == Some(stream.size())
-            })
-            .unwrap_or_else(|| self.stream(req.chat, req.message_id, req.size_bytes));
+        let size = u64::try_from(req.size_bytes).unwrap_or_default();
+        let mut mime_type = playable_mime(&req.mime_type, &req.file_name);
+        let (stream, animation) = if req.is_gif {
+            match source {
+                Some(GifSource::Stream(stream))
+                    if stream.is_of(req.chat, req.message_id) && stream.size() == size =>
+                {
+                    (stream.clone(), Some(GifSource::Stream(stream)))
+                }
+                Some(GifSource::Cached(bytes)) if req.downloaded => {
+                    mime_type = animation_mime(&bytes, &mime_type).to_owned();
+                    (
+                        MediaStream::from_cached(req.chat, req.message_id, &bytes),
+                        Some(GifSource::Cached(bytes)),
+                    )
+                }
+                _ if req.downloaded => {
+                    // A tap before autoplay or on an album still needs the container check.
+                    (
+                        MediaStream::new(req.chat, req.message_id, size),
+                        Some(GifSource::Loading),
+                    )
+                }
+                _ => {
+                    let stream = self.stream(req.chat, req.message_id, req.size_bytes);
+                    (stream.clone(), Some(GifSource::Stream(stream)))
+                }
+            }
+        } else {
+            (self.stream(req.chat, req.message_id, req.size_bytes), None)
+        };
         let key = (req.chat, req.message_id, stream.size(), req.duration_secs);
         let start = position
             .or_else(|| self.positions.borrow_mut().remove(&key))
@@ -659,15 +691,15 @@ impl MediaPlayerViewModel {
                 playing: true,
             },
             stream,
-            mime_type: playable_mime(&req.mime_type, &req.file_name),
+            mime_type,
             title: req.file_name,
             thumb_bytes: req.thumb_bytes,
-            is_gif: req.is_gif,
+            animation,
             duration_secs: req.duration_secs,
         };
         let prev = self.state.value();
         // A silent loop leaves the current track and its transport commands alone.
-        let (active_audio, audio_toggle_nonce) = if video.is_gif {
+        let (active_audio, audio_toggle_nonce) = if video.animation.is_some() {
             (prev.active_audio, prev.audio_toggle_nonce)
         } else {
             (None, 0)
@@ -680,6 +712,37 @@ impl MediaPlayerViewModel {
             video_captions_enabled: prev.video_captions_enabled,
             ..Default::default()
         });
+    }
+
+    pub(crate) fn on_animation_loaded(&self, request: &MediaStream, file: Option<SharedBytes>) {
+        if self.private_playback() {
+            return;
+        }
+        let mut next = self.state.value();
+        let Some(video) = next
+            .active_video
+            .as_mut()
+            .filter(|v| &v.stream == request && matches!(v.animation, Some(GifSource::Loading)))
+        else {
+            return;
+        };
+        let chat = request.chat();
+        let id = request.message_id();
+        video.animation = Some(if let Some(bytes) = file {
+            video.mime_type = animation_mime(&bytes, &video.mime_type).to_owned();
+            video.stream = MediaStream::from_cached(chat, id, &bytes);
+            GifSource::Cached(bytes)
+        } else if !chat.is_secret()
+            && let Ok(size) = i64::try_from(request.size())
+            && crangram_client::storage::gif_supports_ranges(&video.mime_type, size)
+        {
+            // Telegram can keep MP4 animations only in its progressive range cache.
+            video.stream = self.stream(chat, id, size);
+            GifSource::Stream(video.stream.clone())
+        } else {
+            GifSource::Missing
+        });
+        self.state.set(next);
     }
 
     pub(crate) fn on_rotate_video(&self) {
@@ -734,9 +797,16 @@ impl MediaPlayerViewModel {
             return;
         };
         video.cursor = cursor;
-        self.telegram
-            .dispatch(ClientCommand::StreamMedia(stream.clone()));
-        video.stream = stream;
+        if let Some(GifSource::Cached(bytes)) = &video.animation {
+            video.stream = MediaStream::from_cached(source.chat(), source.message_id(), bytes);
+        } else {
+            self.telegram
+                .dispatch(ClientCommand::StreamMedia(stream.clone()));
+            if video.animation.is_some() {
+                video.animation = Some(GifSource::Stream(stream.clone()));
+            }
+            video.stream = stream;
+        }
         self.state.set(next);
     }
 
@@ -1236,7 +1306,7 @@ impl MediaPlayerViewModel {
         }
         let active = self.state.value().active_video;
         if let Some(viewer) = active {
-            if !viewer.is_gif || !viewer.stream.is_of(chat, id) {
+            if viewer.animation.is_none() || !viewer.stream.is_of(chat, id) {
                 return;
             }
             self.on_close_video();

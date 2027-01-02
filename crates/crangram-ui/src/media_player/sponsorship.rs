@@ -25,7 +25,7 @@ pub(super) fn Session(
     vm: Handle<MediaPlayerViewModel>,
 ) {
     let chat = video.stream.chat();
-    if !matches!(chat, ChatId::Channel(_)) || video.is_gif {
+    if !matches!(chat, ChatId::Channel(_)) || video.animation.is_some() {
         return;
     }
     let id = video.stream.message_id();

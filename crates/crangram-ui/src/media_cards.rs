@@ -573,11 +573,10 @@ pub(crate) fn VideoAttachment(
                 if image_gif && matches!(source, Some(crate::media_player::GifSource::Missing)) {
                     return;
                 }
-                let reader = source.and_then(crate::media_player::GifSource::reader);
-                if can_expand || reader.is_some() {
+                if can_expand || matches!(source, Some(crate::media_player::GifSource::Stream(_))) {
                     media_vm
                         .get()
-                        .on_open_video_fullscreen(tap_req.clone(), reader);
+                        .on_open_video_fullscreen(tap_req.clone(), source);
                 } else if !busy {
                     media_vm.get().on_play_video(tap_req.clone());
                 }

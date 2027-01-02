@@ -1898,8 +1898,9 @@ mod players {
         };
         save_media(&message_media_cache_key(CHAT, GIF), clip).expect("a cached clip");
         let gif = MessageAttachment::Video {
-            file_name: "wave.mp4".into(),
-            mime_type: "video/mp4".into(),
+            // The file is MP4 even though the sender labelled it as a GIF image.
+            file_name: "wave.gif".into(),
+            mime_type: "image/gif".into(),
             duration_secs: 2,
             width: 320,
             height: 240,
@@ -1958,6 +1959,20 @@ mod players {
             thread::current().id(),
             "the UI thread read the file"
         );
+        assert!(robot.find_by_tag(&format!("video-card-{GIF}")).click());
+        robot.wait_for_idle();
+        robot.find_by_tag("video-player-modal").assert_exists();
+        let expanded = take_stream(clip.len() as i64).expect("expanded animation");
+        assert_eq!(expanded.screen.role, AudioRole::Muted);
+        let mut displayed = vec![0; clip.len()];
+        assert_eq!(
+            expanded
+                .source
+                .read_at(0, &mut displayed, Duration::ZERO)
+                .expect("retained bytes"),
+            clip.len()
+        );
+        assert_eq!(displayed.as_slice(), clip);
     }
 }
 

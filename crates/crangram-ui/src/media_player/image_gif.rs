@@ -4,11 +4,11 @@ use crangram_client::{
     model::{ChatId, SharedBytes},
     storage::load_cached_message_media,
 };
-use cranpose::{LaunchedEffect, prelude::*, widgets::DialogSpec};
+use cranpose::{prelude::*, widgets::DialogSpec};
 use cranpose_coroflow::Handle;
 use cranpose_services::{GifPlayback, ImageLoadState, rememberGifImage};
 
-use super::{GifHint, ThumbShutter, VideoActions, player_background};
+use super::{GifHint, GifSource, ThumbShutter, VideoActions, player_background};
 use crate::{
     media_gallery::zoomed_image,
     presentation::{ActiveVideo, MediaPlayerViewModel},
@@ -86,13 +86,6 @@ pub(super) fn Missing(
     );
 }
 
-#[derive(Clone, PartialEq)]
-enum File {
-    Loading,
-    Ready(SharedBytes),
-    Missing,
-}
-
 #[composable]
 pub(super) fn Viewer(
     video: ActiveVideo,
@@ -101,35 +94,34 @@ pub(super) fn Viewer(
 ) {
     let chat = video.stream.chat();
     let id = video.stream.message_id();
-    let file = rememberKeyed((chat, id), |_| mutableStateOf(File::Loading));
-    LaunchedEffect((chat, id), async move |_| {
-        file.set(cached(chat, id).await.map_or(File::Missing, File::Ready));
-    });
     crate::glass::GlassDialog(
         DialogSpec::default().with_window_insets(false),
         move |_| vm.get().on_close_video(),
         move || {
             let title = video.title.clone();
+            let animation = video.animation.clone();
             let play = rememberMutableStateOf(|| !crate::motion::is_motion_reduced());
             Box(
                 player_background(),
                 BoxSpec::new().content_alignment(Alignment::CENTER),
                 move || {
-                    match file.get() {
-                        File::Ready(bytes) => key((chat, id), || {
-                            Picture(bytes, title.clone(), play.get(), palette);
-                            crate::widgets::PillButton(
-                                if play.get() { "Stop GIF" } else { "Play GIF" }.to_owned(),
-                                palette.surface_elevated,
-                                palette.text_primary,
-                                Modifier::empty()
-                                    .align(Alignment::BOTTOM_CENTER)
-                                    .test_tag("gif-playback"),
-                                move || play.set(!play.get_non_reactive()),
-                            );
-                        }),
-                        File::Loading => GifHint("Opening GIF…", palette),
-                        File::Missing => Missing(chat, id, vm, palette),
+                    match &animation {
+                        Some(GifSource::Cached(bytes)) => {
+                            key((chat, id, bytes.fingerprint()), || {
+                                Picture(bytes.clone(), title.clone(), play.get(), palette);
+                                crate::widgets::PillButton(
+                                    if play.get() { "Stop GIF" } else { "Play GIF" }.to_owned(),
+                                    palette.surface_elevated,
+                                    palette.text_primary,
+                                    Modifier::empty()
+                                        .align(Alignment::BOTTOM_CENTER)
+                                        .test_tag("gif-playback"),
+                                    move || play.set(!play.get_non_reactive()),
+                                );
+                            })
+                        }
+                        Some(GifSource::Loading) => GifHint("Opening GIF…", palette),
+                        _ => Missing(chat, id, vm, palette),
                     }
                     Row(
                         Modifier::empty().align(Alignment::TOP_END),
