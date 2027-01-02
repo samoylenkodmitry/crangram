@@ -141,7 +141,8 @@ pub(in crate::client) fn disconnected(c: &mut TelegramClient) -> bool {
             Some("Disconnected before Telegram confirmed the comment author.".into());
         changed = true;
     }
-    if live.sending || matches!(live.phase, Phase::Ending | Phase::Removing) {
+    if live.sending || live.moderating || matches!(live.phase, Phase::Ending | Phase::Removing) {
+        live.moderating = false;
         live.sending = false;
         live.phase = match live.phase {
             Phase::Ending => Phase::Live,

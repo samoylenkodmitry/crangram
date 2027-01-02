@@ -496,6 +496,32 @@ fn check_comment_controls(admin: bool) {
         return;
     }
 
+    scroll_to(&mut robot, "group-call-comment-delete-12", 700.0);
+    assert!(robot.find_by_tag("group-call-comment-delete-12").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("live-comment-all").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("live-comment-cancel").click());
+    robot.wait_for_motion();
+    assert!(
+        !cmds
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::ModerateLiveComment(_)))
+    );
+    assert!(robot.find_by_tag("group-call-comment-delete-12").click());
+    robot.wait_for_motion();
+    robot.find_by_text("Delete comment").assert_exists();
+    assert!(robot.find_by_tag("live-comment-all").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("live-comment-confirm").click());
+    robot.wait_for_motion();
+    assert!(cmds.borrow().iter().any(
+        |cmd| matches!(cmd,ClientCommand::ModerateLiveComment(action)
+        if action.author==ChatId::User(502) && action.message_id==12
+            && action.scope==crangram_client::LiveCommentScope::Participant
+            && action.moderation==GroupCallCommentModeration::DeleteOnly)
+    ));
     scroll_to(&mut robot, "group-call-rtmp-key", 700.0);
     robot
         .find_by_text("Stream Key: ••••••••••••")
@@ -642,6 +668,7 @@ fn stories_viewer_renders_overlays_repost_protection_and_live_story_controls() {
         },
     };
     snap.stories.live_story = Some(LiveStorySession {
+        moderating: false,
         authors: crangram_client::SendAsState {
             chat: ChatId::User(99),
             peers: vec![crangram_client::SendAsOption {
@@ -685,6 +712,17 @@ fn stories_viewer_renders_overlays_repost_protection_and_live_story_controls() {
     let live_sink = Rc::clone(&live_cmds);
     let mut live_robot = render(snap, move |cmd| live_sink.borrow_mut().push(cmd));
     live_robot.find_by_tag("live-story-dialog").assert_exists();
+    assert!(
+        live_robot
+            .find_by_tag("live-story-comment-delete-1")
+            .click()
+    );
+    live_robot.wait_for_motion();
+    live_robot
+        .find_by_tag("live-comment-review")
+        .assert_exists();
+    assert!(live_robot.find_by_tag("live-comment-cancel").click());
+    live_robot.wait_for_motion();
     live_robot
         .find_by_text("ON AIR · Audience: Close Friends")
         .assert_exists();

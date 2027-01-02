@@ -734,6 +734,11 @@ fn check_stream_comments(admin: bool) {
     let rev_ref = Arc::clone(&rtmp_revokes);
     let now = unix_time_secs() as i32;
     let chan_id = 880_001i64;
+    let participant = chan_id + 1;
+    let changed = Arc::new(Mutex::new(None::<enums::GroupCall>));
+    let permissions = Arc::clone(&changed);
+    let removals = Arc::new(AtomicUsize::new(0));
+    let removal_count = Arc::clone(&removals);
     let call_ref = GroupCallRef {
         id: 505_001,
         access_hash: 606_002,
@@ -790,7 +795,10 @@ fn check_stream_comments(admin: bool) {
                     }))],
                     messages: vec![],
                     topics: None,
-                    chats: vec![sample_channel(chan_id, "Dev Stream", false)],
+                    chats: vec![
+                        sample_channel(chan_id, "Dev Stream", false),
+                        sample_channel(participant, "Studio", false),
+                    ],
                     users: vec![],
                 }))
                 .to_bytes(),
@@ -825,6 +833,7 @@ fn check_stream_comments(admin: bool) {
                 send_paid_messages_stars: None,
                 default_send_as: None,
             }));
+            *lock(&permissions) = Some(gc.clone());
             return Reply::Result(
                 types::phone::GroupCall {
                     call: gc,
@@ -865,6 +874,26 @@ fn check_stream_comments(admin: bool) {
                 event.message.date = now - 91;
             }
             return Reply::Result(server_updates(now, vec![delayed, update]));
+        }
+        if let Ok(req) = functions::phone::DeleteGroupCallParticipantMessages::from_bytes(body) {
+            assert!(admin && req.report_spam);
+            assert!(
+                matches!(req.participant,enums::InputPeer::Channel(channel) if channel.channel_id==participant)
+            );
+            assert!(
+                matches!(&req.call,enums::InputGroupCall::InputGroupCall(call) if call.id==call_ref.id)
+            );
+            removal_count.fetch_add(1, Ordering::SeqCst);
+            return Reply::Result(server_updates(
+                now,
+                vec![
+                    types::UpdateDeleteGroupCallMessages {
+                        call: req.call,
+                        messages: vec![72, 73],
+                    }
+                    .into(),
+                ],
+            ));
         }
         if let Ok(req) = functions::phone::DeleteGroupCallMessages::from_bytes(body) {
             lock(&del_ref).extend(req.messages.iter().copied());
@@ -956,6 +985,7 @@ fn check_stream_comments(admin: bool) {
             message_ids: vec![71],
             moderation: GroupCallCommentModeration::DeleteAndReportSpam,
         });
+        s.client.tick();
         assert!(s.client.snapshot().group_call.error.is_some());
     }
     s.client.dispatch(ClientCommand::DeleteGroupCallComments {
@@ -972,9 +1002,59 @@ fn check_stream_comments(admin: bool) {
             && lock(&deleted_ids).as_slice() == [71]
     }));
 
+    let review = crangram_client::LiveCommentRemoval {
+        source: crangram_client::LiveCommentSource::Room(call_ref),
+        author: ChatId::Channel(participant),
+        message_id: 72,
+        scope: crangram_client::LiveCommentScope::Participant,
+        moderation: GroupCallCommentModeration::DeleteAndReportSpam,
+    };
+    let event = |id| {
+        enums::Update::GroupCallMessage(types::UpdateGroupCallMessage {
+            call: enums::InputGroupCall::InputGroupCall(types::InputGroupCall {
+                id: call_ref.id,
+                access_hash: call_ref.access_hash,
+            }),
+            message: types::GroupCallMessage {
+                from_admin: false,
+                id,
+                from_id: enums::Peer::Channel(types::PeerChannel {
+                    channel_id: participant,
+                }),
+                date: now,
+                message: types::TextWithEntities {
+                    text: format!("Post {id}"),
+                    entities: vec![],
+                },
+                paid_message_stars: None,
+            },
+        })
+    };
+    s.deliver(server_updates(now, vec![event(72), event(73), event(74)]));
+    s.client.dispatch(ClientCommand::ModerateLiveComment(
+        crangram_client::LiveCommentRemoval {
+            author: ChatId::Channel(chan_id),
+            ..review
+        },
+    ));
+    s.client.tick();
+    assert!(!s.client.snapshot_ref().group_call.busy);
+    s.client
+        .dispatch(ClientCommand::ModerateLiveComment(review));
     if !admin {
+        s.client.tick();
+        assert!(!s.client.snapshot_ref().group_call.busy);
+        assert_eq!(removals.load(Ordering::SeqCst), 0);
         return;
     }
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|room| room.comments.len() == 1 && room.comments[0].id == 74)
+    }));
+    assert_eq!(removals.load(Ordering::SeqCst), 1);
 
     // Fetch RTMP credentials: must remain masked by default, reveal only on explicit command, and re-mask on revoke.
     s.client
@@ -1018,6 +1098,43 @@ fn check_stream_comments(admin: bool) {
             })
     }));
     assert_eq!(lock(&rtmp_revokes).as_slice(), &[false, true]);
+    let mut call = lock(&changed).take().expect("loaded room");
+    if let enums::GroupCall::GroupCall(info) = &mut call {
+        info.version += 1;
+        info.creator = false;
+        info.can_change_join_muted = false;
+        info.can_change_messages_enabled = false;
+    }
+    s.deliver(server_updates(
+        now,
+        vec![
+            types::UpdateGroupCall {
+                live_story: false,
+                peer: Some(enums::Peer::Channel(types::PeerChannel {
+                    channel_id: chan_id,
+                })),
+                call,
+            }
+            .into(),
+        ],
+    ));
+    s.client.dispatch(ClientCommand::ModerateLiveComment(
+        crangram_client::LiveCommentRemoval {
+            message_id: 74,
+            ..review
+        },
+    ));
+    s.client.tick();
+    assert!(
+        s.client
+            .snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|room| !room.can_manage)
+    );
+    assert!(!s.client.snapshot_ref().group_call.busy);
+    assert_eq!(removals.load(Ordering::SeqCst), 1);
     assert_eq!(
         s.client
             .snapshot_ref()

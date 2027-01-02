@@ -172,6 +172,11 @@ impl StoriesViewModel {
             .dispatch(ClientCommand::StartLiveStory(request));
     }
 
+    pub(crate) fn on_moderate_comment(&self, review: crangram_client::LiveCommentRemoval) {
+        self.telegram
+            .dispatch(ClientCommand::ModerateLiveComment(review));
+    }
+
     pub(crate) fn on_load_authors(&self, target: crangram_client::LiveStoryTarget) {
         self.telegram
             .dispatch(ClientCommand::LoadLiveStoryAuthors(target));
