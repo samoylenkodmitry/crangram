@@ -290,14 +290,20 @@ impl GroupCallViewModel {
             .dispatch(ClientCommand::SeekGroupCallReplay(timestamp_ms));
     }
 
-    pub(crate) fn on_send_comment(&self, text: String) {
+    pub(crate) fn on_send_comment(&self, call: GroupCallRef, text: String) {
         self.telegram
-            .dispatch(ClientCommand::SendGroupCallComment { text });
+            .dispatch(ClientCommand::SendGroupCallComment { call, text });
     }
 
-    pub(crate) fn on_delete_comment(&self, id: i32, moderation: GroupCallCommentModeration) {
+    pub(crate) fn on_delete_comment(
+        &self,
+        call: GroupCallRef,
+        id: i32,
+        moderation: GroupCallCommentModeration,
+    ) {
         self.telegram
             .dispatch(ClientCommand::DeleteGroupCallComments {
+                call,
                 message_ids: vec![id],
                 moderation,
             });

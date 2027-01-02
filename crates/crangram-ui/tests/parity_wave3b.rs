@@ -393,7 +393,20 @@ fn channel_feed_dialog_renders_availability_preferences_and_post_actions() {
 
 #[test]
 fn live_stream_comments_and_masked_rtmp_controls_dispatch_expected_commands() {
+    check_comment_controls(true);
+}
+
+#[test]
+fn a_viewer_can_delete_only_their_own_live_comment() {
+    check_comment_controls(false);
+}
+
+fn check_comment_controls(admin: bool) {
     let mut snap = conversation();
+    snap.profile = Some(crangram_client::AccountProfile {
+        user_id: 501,
+        ..Default::default()
+    });
     snap.group_call = GroupCallState {
         open: true,
         target_chat: Some(ChatId::Channel(77_001)),
@@ -414,7 +427,7 @@ fn live_stream_comments_and_masked_rtmp_controls_dispatch_expected_commands() {
             self_muted: false,
             self_hand_raised: false,
             join_muted: true,
-            can_manage: true,
+            can_manage: admin,
             messages_enabled: true,
             schedule_date: None,
             schedule_subscribed: false,
@@ -474,6 +487,15 @@ fn live_stream_comments_and_masked_rtmp_controls_dispatch_expected_commands() {
     robot.find_by_tag("group-call-comment-delete-11").click();
     robot.wait_for_motion();
 
+    if !admin {
+        assert!(!robot.find_by_tag("group-call-comment-delete-12").exists());
+        assert!(cmds.borrow().iter().any(|cmd| matches!(cmd,
+            ClientCommand::DeleteGroupCallComments { call, message_ids, moderation: GroupCallCommentModeration::DeleteOnly }
+            if call.id == 300_001 && message_ids == &[11]
+        )));
+        return;
+    }
+
     scroll_to(&mut robot, "group-call-rtmp-key", 700.0);
     robot
         .find_by_text("Stream Key: ••••••••••••")
@@ -490,6 +512,7 @@ fn live_stream_comments_and_masked_rtmp_controls_dispatch_expected_commands() {
     assert!(dispatched.iter().any(|c| matches!(
         c,
         ClientCommand::DeleteGroupCallComments {
+            call: GroupCallRef { id: 300_001, .. },
             message_ids,
             moderation: GroupCallCommentModeration::DeleteOnly,
         } if message_ids == &[11]

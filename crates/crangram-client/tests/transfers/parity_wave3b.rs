@@ -711,6 +711,15 @@ fn channel_feed_loads_preferences_actions_and_falls_back_when_unavailable() {
 
 #[test]
 fn live_stream_comments_are_free_moderatable_and_rtmp_key_stays_masked() {
+    check_stream_comments(true);
+}
+
+#[test]
+fn viewers_may_remove_their_own_comment_but_cannot_report_it_or_act_in_another_room() {
+    check_stream_comments(false);
+}
+
+fn check_stream_comments(admin: bool) {
     let sent_allow_paid = Arc::new(Mutex::new(Vec::<Option<i64>>::new()));
     let deleted_ids = Arc::new(Mutex::new(Vec::<i32>::new()));
     let rtmp_revokes = Arc::new(Mutex::new(Vec::<bool>::new()));
@@ -784,7 +793,7 @@ fn live_stream_comments_are_free_moderatable_and_rtmp_key_stays_masked() {
         if functions::phone::GetGroupCall::from_bytes(body).is_ok() {
             let gc = enums::GroupCall::GroupCall(Box::new(types::GroupCall {
                 join_muted: true,
-                can_change_join_muted: true,
+                can_change_join_muted: admin,
                 join_date_asc: false,
                 schedule_start_subscribed: false,
                 can_start_video: true,
@@ -792,9 +801,9 @@ fn live_stream_comments_are_free_moderatable_and_rtmp_key_stays_masked() {
                 rtmp_stream: true,
                 listeners_hidden: true,
                 conference: false,
-                creator: true,
+                creator: admin,
                 messages_enabled: true,
-                can_change_messages_enabled: true,
+                can_change_messages_enabled: admin,
                 min: false,
                 id: call_ref.id,
                 access_hash: call_ref.access_hash,
@@ -826,9 +835,11 @@ fn live_stream_comments_are_free_moderatable_and_rtmp_key_stays_masked() {
             let update = enums::Update::GroupCallMessage(types::UpdateGroupCallMessage {
                 call: req.call,
                 message: types::GroupCallMessage {
-                    from_admin: true,
+                    from_admin: false,
                     id: 71,
-                    from_id: enums::Peer::User(types::PeerUser { user_id: 1 }),
+                    from_id: enums::Peer::User(types::PeerUser {
+                        user_id: if admin { 1 } else { super::support::ACCOUNT },
+                    }),
                     date: now,
                     message: req.message,
                     paid_message_stars: None,
@@ -880,7 +891,16 @@ fn live_stream_comments_are_free_moderatable_and_rtmp_key_stays_masked() {
     assert!(s.tick_until(|c| c.snapshot_ref().group_call.room.is_some()));
 
     // Send a free live comment and moderate/delete it.
+    let other = GroupCallRef {
+        id: call_ref.id + 1,
+        ..call_ref
+    };
     s.client.dispatch(ClientCommand::SendGroupCallComment {
+        call: other,
+        text: "Stale draft".into(),
+    });
+    s.client.dispatch(ClientCommand::SendGroupCallComment {
+        call: call_ref,
         text: "Hello live stream!".into(),
     });
     assert!(s.tick_until(|c| {
@@ -892,7 +912,26 @@ fn live_stream_comments_are_free_moderatable_and_rtmp_key_stays_masked() {
     }));
     assert_eq!(lock(&sent_allow_paid).as_slice(), &[None]);
 
+    assert_eq!(
+        s.client.snapshot_ref().group_call.comment_sent.map(|x| x.0),
+        Some(call_ref)
+    );
     s.client.dispatch(ClientCommand::DeleteGroupCallComments {
+        call: other,
+        message_ids: vec![71],
+        moderation: GroupCallCommentModeration::DeleteOnly,
+    });
+    assert!(!s.client.snapshot().group_call.busy);
+    if !admin {
+        s.client.dispatch(ClientCommand::DeleteGroupCallComments {
+            call: call_ref,
+            message_ids: vec![71],
+            moderation: GroupCallCommentModeration::DeleteAndReportSpam,
+        });
+        assert!(s.client.snapshot().group_call.error.is_some());
+    }
+    s.client.dispatch(ClientCommand::DeleteGroupCallComments {
+        call: call_ref,
         message_ids: vec![71],
         moderation: GroupCallCommentModeration::DeleteOnly,
     });
@@ -904,6 +943,10 @@ fn live_stream_comments_are_free_moderatable_and_rtmp_key_stays_masked() {
             .is_some_and(|r| r.comments.is_empty())
             && lock(&deleted_ids).as_slice() == [71]
     }));
+
+    if !admin {
+        return;
+    }
 
     // Fetch RTMP credentials: must remain masked by default, reveal only on explicit command, and re-mask on revoke.
     s.client

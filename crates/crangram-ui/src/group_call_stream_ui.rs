@@ -5,10 +5,10 @@ use crangram_client::{
     GroupCallSettingsAction, RoomMessagesPolicy, RtmpKeyVisibility, RtmpUrlAction,
 };
 use cranpose::{
-    TextFieldBuffer,
     prelude::{
-        Column, ColumnSpec, LinearArrangement, Modifier, Row, RowSpec, Text, TextFieldState,
-        TextWithOptions, VerticalAlignment, composable, key, remember, rememberMutableStateOf,
+        Column, ColumnSpec, ImeAction, LinearArrangement, Modifier, Row, RowSpec, Text,
+        TextFieldState, TextWithOptions, VerticalAlignment, composable, key, remember,
+        rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -18,19 +18,26 @@ use cranpose_coroflow::Handle;
 use crate::{
     presentation::GroupCallViewModel,
     theme::{CrangramPalette, text_style},
-    widgets::{InputFieldSpec, PillButtonEnabled, StyledTextField, single_line_options},
+    widgets::{Callback, InputFieldSpec, PillButtonEnabled, StyledTextField, single_line_options},
 };
 
 #[composable]
 pub(crate) fn LiveStreamCommentsCard(
     room: ActiveGroupCall,
+    receipt: Option<i64>,
     busy: bool,
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
 ) {
     let comment_field = remember(|| TextFieldState::new("")).with(|s| *s);
     let can_manage = room.can_manage;
+    let submitted = crate::group_call_dialog::rememberCommentSubmission(comment_field, receipt);
+    let call = room.call_ref;
+    let viewer = vm.get().self_user_id();
     let enabled = room.messages_enabled;
+    if !enabled && !can_manage {
+        return;
+    }
     let comments = room.comments;
 
     Column(
@@ -80,28 +87,42 @@ pub(crate) fn LiveStreamCommentsCard(
                     }
                 },
             );
+            if !enabled {
+                Text(
+                    "Live comments are off.",
+                    Modifier::empty(),
+                    text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
+                );
+                return;
+            }
             Text(
-                "Free comments only · Paid Telegram Stars highlights are shown read-only and never authorized.",
+                "Free comments only. You can view paid highlights.",
                 Modifier::empty().test_tag("group-call-comments-policy"),
                 text_style(11.0, FontWeight::NORMAL, palette.text_muted),
             );
             if comments.is_empty() {
                 Text(
-                    if enabled {
-                        "No live comments yet."
-                    } else {
-                        "Live comments are turned off by the host."
-                    },
+                    "No live comments yet.",
                     Modifier::empty(),
                     text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
                 );
             } else {
                 for item in comments {
-                    LiveCommentRow(item, can_manage, busy, vm, palette);
+                    let can_delete = can_manage || item.is_by(viewer);
+                    LiveCommentRow(item, call, can_delete, busy, vm, palette);
                 }
             }
-            if enabled {
-                let draft = comment_field.text();
+            {
+                let ready = !busy && !comment_field.text().trim().is_empty();
+                let submitted = submitted.clone();
+                let submit = Callback::new(move || {
+                    let draft = comment_field.text();
+                    if !ready || draft.trim().is_empty() {
+                        return;
+                    }
+                    submitted.call();
+                    vm.get().on_send_comment(call, draft);
+                });
                 Row(
                     Modifier::empty().fill_max_width(),
                     RowSpec::new()
@@ -110,23 +131,22 @@ pub(crate) fn LiveStreamCommentsCard(
                     move || {
                         StyledTextField(
                             comment_field,
-                            InputFieldSpec::single_line("Write a live comment…"),
+                            InputFieldSpec::single_line("Write a live comment…")
+                                .with_ime_action(ImeAction::Send)
+                                .with_submit(submit.clone()),
                             Modifier::empty()
                                 .weight(1.0)
                                 .test_tag("group-call-comment-input"),
                             palette,
                         );
-                        let send_text = draft.clone();
+                        let send = submit.clone();
                         PillButtonEnabled(
                             "Send".to_owned(),
                             palette.accent,
                             palette.text_on_accent,
-                            !busy && !send_text.trim().is_empty(),
+                            ready,
                             Modifier::empty().test_tag("group-call-comment-send"),
-                            move || {
-                                vm.get().on_send_comment(send_text.clone());
-                                comment_field.edit(TextFieldBuffer::clear);
-                            },
+                            move || send.call(),
                         );
                     },
                 );
@@ -138,7 +158,8 @@ pub(crate) fn LiveStreamCommentsCard(
 #[composable]
 fn LiveCommentRow(
     item: GroupCallCommentItem,
-    can_manage: bool,
+    call: crangram_client::GroupCallRef,
+    can_delete: bool,
     busy: bool,
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
@@ -191,7 +212,7 @@ fn LiveCommentRow(
                         );
                     },
                 );
-                if can_manage {
+                if can_delete {
                     PillButtonEnabled(
                         "Delete".to_owned(),
                         palette.surface,
@@ -199,8 +220,11 @@ fn LiveCommentRow(
                         !busy,
                         Modifier::empty().test_tag(format!("group-call-comment-delete-{id}")),
                         move || {
-                            vm.get()
-                                .on_delete_comment(id, GroupCallCommentModeration::DeleteOnly);
+                            vm.get().on_delete_comment(
+                                call,
+                                id,
+                                GroupCallCommentModeration::DeleteOnly,
+                            );
                         },
                     );
                 }

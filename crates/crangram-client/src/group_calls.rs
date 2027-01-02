@@ -210,6 +210,14 @@ pub struct GroupCallCommentItem {
     pub paid_stars: Option<i64>,
 }
 
+impl GroupCallCommentItem {
+    /// The author may remove this comment without administrator privileges.
+    #[must_use]
+    pub fn is_by(&self, viewer: Option<ChatId>) -> bool {
+        viewer == Some(self.sender_peer)
+    }
+}
+
 /// Moderation scope applied when deleting live stream comments (`phone.deleteGroupCallMessages`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GroupCallCommentModeration {
@@ -721,6 +729,8 @@ pub struct GroupCallState {
     pub stream_channels_loading: bool,
     /// Playback only starts after an explicit request in a joined broadcast.
     pub broadcast: Option<BroadcastPlayback>,
+    /// Room and random ID of the most recently confirmed free in-call comment.
+    pub comment_sent: Option<(GroupCallRef, i64)>,
     /// Room whose recording stop Telegram confirmed for this host.
     pub recording_stopped: Option<GroupCallRef>,
     /// Latest validation or RPC error message.
