@@ -482,13 +482,13 @@ fn AuthorizedShell(
             review_drop(incoming, None, &dropped);
         }
     });
-    let pick = crate::attachment_picker::rememberAttachmentPicker(services, media_editor_vm);
+    let picker = crate::attachment_picker::rememberAttachmentPicker(services, media_editor_vm);
     CollectFlow((), messages.get().events(), move |event| match event {
         AppEvent::PickAttachment {
             access,
             target,
             options,
-        } => pick(access, target, options),
+        } => picker.choose(access, target, options),
         AppEvent::EditGif {
             access,
             target,

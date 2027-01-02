@@ -66,7 +66,7 @@ pub(crate) fn SendAsComposerButton(
     );
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum SendAsSurface {
     Chat(Handle<ChatViewModel>),
     Story(Handle<StoriesViewModel>, LiveStoryTarget),

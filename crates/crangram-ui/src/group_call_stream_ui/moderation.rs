@@ -18,7 +18,7 @@ use crate::{
     widgets::{Callback, PillButtonEnabled},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum Panel {
     Room(Handle<GroupCallViewModel>, GroupCallRef),
     Story(Handle<StoriesViewModel>, LiveStoryTarget),

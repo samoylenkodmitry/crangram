@@ -514,7 +514,7 @@ fn CoveredPage(message_id: i64, palette: CrangramPalette, reveal: Callback) {
     );
 }
 
-#[composable]
+#[composable(no_skip)]
 pub(crate) fn zoomed_image(zoom: Option<ZoomState>, viewport: Size, pixels: Size) -> Modifier {
     let mut modifier = Modifier::empty().fill_max_size();
     if let Some(zoom) = zoom {

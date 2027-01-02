@@ -46,27 +46,33 @@ pub(super) fn EphemeralPhoto(bytes: SharedBytes, palette: CrangramPalette) {
             .test_tag("ephemeral-viewer-photo"),
         BoxSpec::new().content_alignment(Alignment::CENTER),
         move || match decoded.get() {
-            ImageLoadState::Loading => CircularProgressIndicator(
-                Modifier::empty()
-                    .size_points(28.0, 28.0)
-                    .content_description("Opening photo"),
-                palette.accent,
-                3.0,
-            ),
-            ImageLoadState::Ready(bitmap) => Image(
-                BitmapPainter(bitmap),
-                Some("One-time photo".to_owned()),
-                Modifier::empty().fill_max_size(),
-                Alignment::CENTER,
-                ContentScale::Fit,
-                1.0,
-                None,
-            ),
-            ImageLoadState::Failed(_) => Text(
-                "Could not display this photo",
-                Modifier::empty().test_tag("ephemeral-photo-error"),
-                text_style(13.0, FontWeight::MEDIUM, palette.danger_red),
-            ),
+            ImageLoadState::Loading => {
+                CircularProgressIndicator(
+                    Modifier::empty()
+                        .size_points(28.0, 28.0)
+                        .content_description("Opening photo"),
+                    palette.accent,
+                    3.0,
+                );
+            }
+            ImageLoadState::Ready(bitmap) => {
+                Image(
+                    BitmapPainter(bitmap),
+                    Some("One-time photo".to_owned()),
+                    Modifier::empty().fill_max_size(),
+                    Alignment::CENTER,
+                    ContentScale::Fit,
+                    1.0,
+                    None,
+                );
+            }
+            ImageLoadState::Failed(_) => {
+                Text(
+                    "Could not display this photo",
+                    Modifier::empty().test_tag("ephemeral-photo-error"),
+                    text_style(13.0, FontWeight::MEDIUM, palette.danger_red),
+                );
+            }
         },
     );
 }

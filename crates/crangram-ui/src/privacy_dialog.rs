@@ -166,6 +166,7 @@ fn PrivacyHeader(
             .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
             .vertical_alignment(VerticalAlignment::CenterVertically),
         move || {
+            let back = back.clone();
             VectorIconButtonWithModifier(
                 IconKind::Back,
                 IconButtonSpec::round(palette.surface, palette.text_primary, 36.0),
