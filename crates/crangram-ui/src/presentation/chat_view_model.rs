@@ -1612,13 +1612,19 @@ impl ChatViewModel {
         self.telegram.dispatch(ClientCommand::ClearVenueSearch);
     }
 
+    pub(crate) fn device_locations(&self) -> StateFlow<crangram_client::client::DeviceLocations> {
+        self.telegram.device_locations()
+    }
+
     pub(crate) fn on_update_live_location(
         &self,
+        account: crangram_client::AccountKey,
         chat: ChatId,
         message_id: i64,
         action: crangram_client::LiveLocationAction,
     ) {
         self.telegram.dispatch(ClientCommand::UpdateLiveLocation {
+            account,
             chat,
             message_id,
             action,

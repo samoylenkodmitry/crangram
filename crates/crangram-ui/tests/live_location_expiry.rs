@@ -83,6 +83,10 @@ fn location(period_secs: i32) -> MessageAttachment {
 
 fn live_share() -> crangram_client::AppSnapshot {
     let mut snap = conversation();
+    snap.accounts.active_account = Some(crangram_client::AccountKey::new(
+        crangram_mtproto::Environment::Production,
+        7,
+    ));
     snap.active_messages.truncate(1);
     let msg = &mut snap.active_messages[0];
     msg.id = 801;
@@ -108,10 +112,14 @@ fn updating_coordinates_edits_the_outgoing_share_without_sending_another_message
     let mut robot = support::render(snap, move |cmd| match cmd {
         ClientCommand::SendLocation(_) => panic!("must edit the original share"),
         ClientCommand::UpdateLiveLocation {
+            account,
             chat,
             message_id,
             action,
-        } => sink.borrow_mut().push((chat, message_id, action)),
+        } => {
+            assert_eq!(account.user_id, 7);
+            sink.borrow_mut().push((chat, message_id, action));
+        }
         _ => {}
     });
     robot.set_viewport(320, 640);

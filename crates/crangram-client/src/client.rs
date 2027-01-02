@@ -98,7 +98,7 @@ mod invite_links;
 mod invite_payment;
 mod jump_date;
 mod localization;
-pub use device_locations::DeviceLocations;
+pub use device_locations::{DeviceLocationState, DeviceLocations, DeviceShare};
 mod location_contact;
 mod media_editor;
 mod media_export;
@@ -3573,10 +3573,15 @@ impl TelegramClient {
                 captured_ms,
             } => device_locations::upload(self, account, chat, message_id, captured_ms),
             ClientCommand::UpdateLiveLocation {
+                account,
                 chat,
                 message_id,
                 action,
-            } => location_contact::handle_update_live_location(self, chat, message_id, action),
+            } => {
+                if self.session.account_key() == Some(account) {
+                    location_contact::handle_update_live_location(self, chat, message_id, action);
+                }
+            }
             ClientCommand::DecideSubscription { offer, decision } => {
                 invite_payment::decide(self, offer, decision);
             }
@@ -7104,6 +7109,9 @@ impl TelegramClient {
                 } else {
                     self.dialogs_loading = false;
                 }
+                if mode == DialogPageMode::Initial {
+                    device_locations::resume_stops(self);
+                }
                 notifications::resume(self);
                 log::warn!("messages.getDialogs failed: {error}");
                 self.status_banner = Some(format_rpc_error(&error));
@@ -8270,8 +8278,8 @@ impl TelegramClient {
                 voip::on_call_rpc_error(self, format_rpc_error(&error));
                 return;
             }
-            PendingRpc::EditLiveLocation(_) => {
-                location_contact::on_edit_live_location_error(self, &error);
+            PendingRpc::EditLiveLocation(edit) => {
+                location_contact::on_edit_live_location_error(self, &edit, &error);
                 return;
             }
             PendingRpc::ResolveVenueBot { seq } => {
@@ -8490,8 +8498,8 @@ impl TelegramClient {
                     msg.delivery = DeliveryState::Failed;
                 }
             }
-            PendingRpc::EditLiveLocation(_) => {
-                location_contact::on_edit_live_location_error(self, &error);
+            PendingRpc::EditLiveLocation(edit) => {
+                location_contact::on_edit_live_location_error(self, &edit, &error);
                 return;
             }
             PendingRpc::ResolveVenueBot { seq } => {

@@ -4134,6 +4134,8 @@ pub enum ClientCommand {
     },
     /// Updates coordinates on or stops an active outgoing live-location message (`messages.editMessage`) (`M11`).
     UpdateLiveLocation {
+        /// Account which displayed the controls for this message.
+        account: crate::AccountKey,
         /// Owning conversation.
         chat: ChatId,
         /// Server message ID of the live-location message.

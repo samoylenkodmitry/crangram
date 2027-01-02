@@ -36,6 +36,7 @@ mod data_usage_view_model;
 mod deep_link_view_model;
 mod dialog_list_view_model;
 mod discussion_view_model;
+mod live_locations_view_model;
 pub(crate) use business_reply_editor::{
     BusinessReplyEditor, ReplyKind, Timing as ReplyEditorTiming,
 };
@@ -137,6 +138,7 @@ pub(crate) use group_moderation_view_model::GroupModerationViewModel;
 pub(crate) use inactivity_editor::InactivityEditor;
 pub(crate) use incoming_link_view_model::IncomingLinkViewModel;
 pub(crate) use instant_view_view_model::InstantViewViewModel;
+pub(crate) use live_locations_view_model::LiveLocationsViewModel;
 pub(crate) use localization_view_model::LocalizationViewModel;
 pub(crate) use main_menu_view_model::MainMenuViewModel;
 pub(crate) use media_editor_view_model::{

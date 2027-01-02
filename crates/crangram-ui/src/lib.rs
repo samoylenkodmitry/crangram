@@ -101,6 +101,7 @@ mod lifted_insets;
 mod line_icons;
 mod list_actions;
 mod live_glass;
+mod live_location_bar;
 mod live_location_effects;
 mod live_photo_view;
 mod location_contact_dialog;
