@@ -3360,6 +3360,28 @@ impl TelegramClient {
             ClientCommand::DismissCallFeedback => {
                 call_history::handle_dismiss_feedback(self);
             }
+            ClientCommand::JoinStoryBroadcast(story) => {
+                if self.group_call.watching_story == Some(story) {
+                    group_calls::connection::join(
+                        self,
+                        crate::GroupCallJoinMode::ListenerViewer,
+                        None,
+                    );
+                }
+            }
+            ClientCommand::OpenGroupCallSheet(_)
+            | ClientCommand::CreateGroupCall { .. }
+            | ClientCommand::CreateConferenceCall
+            | ClientCommand::OpenConferenceCallLink(_)
+            | ClientCommand::LoadGroupCall { .. }
+            | ClientCommand::JoinGroupCall { .. }
+            | ClientCommand::DiscardGroupCall
+            | ClientCommand::EditGroupCallParticipant { .. }
+            | ClientCommand::ExportGroupCallInvite(_)
+            | ClientCommand::UpdateGroupCallSettings(_)
+            | ClientCommand::StartScheduledGroupCall
+            | ClientCommand::ToggleScheduledGroupCallReminder(_)
+                if self.group_call.watching_story.is_some() => {}
             ClientCommand::OpenGroupCallSheet(chat) => group_calls::handle_open_sheet(self, chat),
             ClientCommand::CloseGroupCallSheet => group_calls::handle_close_sheet(self),
             ClientCommand::CreateGroupCall {
@@ -4267,6 +4289,7 @@ impl TelegramClient {
                 stories::handle_step_viewer(self, direction);
             }
             ClientCommand::CloseStoryViewer => stories::handle_close_viewer(self),
+            ClientCommand::OpenStoryBroadcast(story) => group_calls::listener::open(self, story),
             ClientCommand::ReactToStory {
                 peer,
                 story_id,

@@ -669,7 +669,30 @@ fn stories_viewer_renders_overlays_repost_protection_and_live_story_controls() {
     )));
     drop(robot);
 
-    // Live Story active session renders chat overlay and replay-save end control.
+    let call = GroupCallRef {
+        id: 45001,
+        access_hash: 45002,
+    };
+    let entry = &mut snap.stories.peers[0].stories[0];
+    entry.media_kind = StoryMediaKind::Live(call);
+    let destination = entry.broadcast().expect("incoming stream");
+    let listener = Rc::clone(&cmds);
+    let mut live = render(snap.clone(), move |cmd| listener.borrow_mut().push(cmd));
+    assert!(live.find_by_tag("story-open-broadcast").click());
+    live.wait_for_motion();
+    assert!(
+        cmds.borrow().iter().any(
+            |cmd| matches!(cmd,ClientCommand::OpenStoryBroadcast(story) if *story==destination)
+        )
+    );
+    assert!(
+        !cmds
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::JoinStoryBroadcast(_)))
+    );
+    drop(live);
+    // The publisher has a separate panel for comments and replay controls.
     snap.stories.viewer = None;
     snap.stories.live_story_open = true;
     let target = LiveStoryTarget {

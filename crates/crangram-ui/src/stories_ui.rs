@@ -582,6 +582,17 @@ fn StoryMediaCard(story: &StoryEntry, vm: Handle<StoriesViewModel>, palette: Cra
                     text_style(14.0, FontWeight::SEMI_BOLD, palette.accent_text),
                 );
             }
+            if let Some(destination) = story_copy.broadcast() {
+                PillButton(
+                    "Open live story".to_owned(),
+                    palette.accent,
+                    palette.text_on_accent,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("story-open-broadcast"),
+                    move || vm.get().on_open_broadcast(destination),
+                );
+            }
             if !caption.is_empty() {
                 Text(
                     caption.clone(),

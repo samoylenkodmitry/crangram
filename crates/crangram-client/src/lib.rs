@@ -461,11 +461,11 @@ pub use stories::{
     ActiveStoryViewer, ChannelStoryQuota, DEFAULT_STORY_PERIOD_SECS, LiveStoryEndAction,
     LiveStoryPhase, LiveStorySession, LiveStoryTarget, MAX_STORY_MEDIA_BYTES, PeerStoriesTrayItem,
     STORY_COLLECTION_PAGE_LIMIT, STORY_EXPIRATION_PRESETS, STORY_VIEWS_PAGE_LIMIT,
-    StartLiveStoryRequest, StoriesState, StoryAudience, StoryCaptionPosition, StoryCollectionKind,
-    StoryDraft, StoryEditDraft, StoryEntry, StoryLinkOverlay, StoryMediaKind, StoryMusicOverlay,
-    StoryMuteAction, StoryOverlays, StoryPinAction, StoryPublishUpload, StoryReactionOverlay,
-    StoryRepostSource, StoryStepDirection, StoryViewerRow, StoryViewersPage, StoryViewersState,
-    validate_story_draft,
+    StartLiveStoryRequest, StoriesState, StoryAudience, StoryBroadcast, StoryCaptionPosition,
+    StoryCollectionKind, StoryDraft, StoryEditDraft, StoryEntry, StoryLinkOverlay, StoryMediaKind,
+    StoryMusicOverlay, StoryMuteAction, StoryOverlays, StoryPinAction, StoryPublishUpload,
+    StoryReactionOverlay, StoryRepostSource, StoryStepDirection, StoryViewerRow, StoryViewersPage,
+    StoryViewersState, validate_story_draft,
 };
 mod stream_queue;
 mod topic_history;

@@ -27,7 +27,8 @@ pub(in crate::client) fn change(c: &mut TelegramClient, request: super::Request)
     };
     if !enabled {
         mute(c);
-    } else if !state.ready
+    } else if c.group_call.watching_story.is_some()
+        || !state.ready
         || state.microphone
         || state.changing
         || !c.group_call.open

@@ -20,6 +20,8 @@ pub enum GroupCallKind {
     VoiceChat,
     /// Channel live broadcast (RTMP or audience livestream).
     LiveStream,
+    /// Viewer of a single-publisher live story.
+    LiveStory,
     /// Standalone end-to-end encrypted conference call created via a shareable link.
     Conference,
 }
@@ -31,6 +33,7 @@ impl GroupCallKind {
         match self {
             Self::VoiceChat => "Voice Chat",
             Self::LiveStream => "Live Broadcast",
+            Self::LiveStory => "Live Story",
             Self::Conference => "Encrypted Conference",
         }
     }
@@ -436,7 +439,10 @@ impl ActiveGroupCall {
     #[must_use]
     pub fn rtmp_target(&self) -> Option<RtmpTarget> {
         if !self.can_manage
-            || self.kind == GroupCallKind::Conference
+            || matches!(
+                self.kind,
+                GroupCallKind::Conference | GroupCallKind::LiveStory
+            )
             || (self.kind != GroupCallKind::LiveStream && !self.rtmp_stream)
         {
             return None;
@@ -784,6 +790,8 @@ impl Eq for ConferenceVideo {}
 /// Complete group call & live broadcast UI/client state (`C01`, `C02`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct GroupCallState {
+    /// Live story currently being previewed or watched, separate from a chat's own call.
+    pub watching_story: Option<crate::StoryBroadcast>,
     /// Limits for public call comments from the signed-in account's configuration.
     pub comment_policy: LiveCommentPolicy,
     /// Present only during an audio connection.

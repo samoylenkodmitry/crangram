@@ -166,6 +166,11 @@ fn begin(
     if !c.link.is_ready() {
         return Err("Reconnect to join this room".into());
     }
+    if c.group_call.watching_story.is_some()
+        && !super::listener::can_join(c, mode, invite.as_deref())
+    {
+        return Err("Open an active live story and join as a viewer.".into());
+    }
     let (offer, mut request) = offer_request(call, invite, MediaOffer::AudioOnly)?;
     let seq = c.group_call_seq.wrapping_add(1);
     let sent = tracked_rpc(

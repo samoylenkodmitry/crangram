@@ -66,6 +66,11 @@ impl StoriesViewModel {
             .dispatch(ClientCommand::StepStoryViewer { direction });
     }
 
+    pub(crate) fn on_open_broadcast(&self, story: crangram_client::StoryBroadcast) {
+        self.telegram
+            .dispatch(ClientCommand::OpenStoryBroadcast(story));
+    }
+
     pub(crate) fn on_close_viewer(&self) {
         self.telegram.dispatch(ClientCommand::CloseStoryViewer);
     }

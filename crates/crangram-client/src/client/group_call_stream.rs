@@ -31,6 +31,7 @@ fn accepts_comments(c: &TelegramClient, call: GroupCallRef) -> bool {
     !c.group_call.busy
         && c.group_call.room.as_ref().is_some_and(|room| {
             room.call_ref == call
+                && (room.kind != crate::GroupCallKind::LiveStory || room.joined)
                 && room.kind != crate::GroupCallKind::Conference
                 && room.messages_enabled
         })

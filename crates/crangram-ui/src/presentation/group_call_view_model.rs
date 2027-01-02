@@ -156,6 +156,11 @@ impl GroupCallViewModel {
         self.telegram.dispatch(ClientCommand::DiscardGroupCall);
     }
 
+    pub(crate) fn on_join_story(&self, story: crangram_client::StoryBroadcast) {
+        self.telegram
+            .dispatch(ClientCommand::JoinStoryBroadcast(story));
+    }
+
     pub(crate) fn on_load_more_participants(&self) {
         self.telegram
             .dispatch(ClientCommand::LoadMoreGroupCallParticipants);

@@ -2,6 +2,7 @@
 //! and live broadcasts with viewer mode, screen sharing, recording indicators, and stream replay (`C02`).
 
 pub(super) mod connection;
+pub(super) mod listener;
 pub(super) mod recording;
 
 use crangram_mtproto::RpcErrorInfo;
@@ -81,6 +82,7 @@ pub(crate) fn handle_open_sheet(c: &mut TelegramClient, chat: ChatId) {
 }
 
 fn clear_room(c: &mut TelegramClient) {
+    c.group_call.watching_story = None;
     super::group_call_stream::rtmp::clear(c);
     recording::detach(c);
     super::room_audio::stop(c);
@@ -93,7 +95,11 @@ pub(crate) fn handle_close_sheet(c: &mut TelegramClient) {
     super::group_call_stream::rtmp::clear(c);
     if c.group_call.open {
         recording::detach(c);
-        if c.group_call.audio.is_some() && c.conference.is_none() {
+        let story = c.group_call.watching_story.is_some();
+        if story {
+            connection::cancel_pending(c);
+        }
+        if (c.group_call.audio.is_some() || story) && c.conference.is_none() {
             handle_leave_room(c);
             super::room_audio::stop(c);
         }
@@ -102,7 +108,7 @@ pub(crate) fn handle_close_sheet(c: &mut TelegramClient) {
         c.group_call_seq = c.group_call_seq.wrapping_add(1);
         c.group_call.open = false;
         c.group_call.loading = false;
-        if c.group_call.room.as_ref().is_some_and(|r| !r.joined) {
+        if story || c.group_call.room.as_ref().is_some_and(|r| !r.joined) {
             clear_room(c);
         }
         c.mark_dirty_slices(DirtySlices::CALL);
@@ -257,6 +263,9 @@ pub(crate) fn handle_create_room(
     schedule_date: Option<i32>,
     kind: GroupCallKind,
 ) {
+    if kind == GroupCallKind::LiveStory {
+        return;
+    }
     if c.group_call.loading || c.group_call.busy {
         return;
     }
@@ -342,6 +351,16 @@ pub(crate) fn handle_load_room(
         set_error(c, "Reconnect to load room details");
         return;
     }
+    // Stream discovery can reload the room using its publisher. That peer may have
+    // a different ordinary call. Keep all story refreshes outside the chat index.
+    let chat = if let Some(story) = c.group_call.watching_story {
+        if story.target.call != call_ref {
+            return;
+        }
+        None
+    } else {
+        chat
+    };
     recording::detach(c);
     super::broadcast::cancel(c);
     if c.group_call
@@ -387,6 +406,24 @@ pub(crate) fn on_load_room_result(
         set_error(c, "Unexpected group call reply from Telegram");
         return;
     };
+    let watching = c.group_call.watching_story;
+    if let Some(story) = watching {
+        match &resp.call {
+            enums::GroupCall::Discarded(_) => {
+                listener::end(c);
+                return;
+            }
+            enums::GroupCall::GroupCall(gc)
+                if gc.id != story.target.call.id
+                    || gc.access_hash != story.target.call.access_hash
+                    || gc.conference =>
+            {
+                set_error(c, "The live story changed. Reopen it from Stories.");
+                return;
+            }
+            _ => {}
+        }
+    }
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
     match resp.call {
         enums::GroupCall::Discarded(disc) => {
@@ -424,15 +461,18 @@ pub(crate) fn on_load_room_result(
             }
         }
         enums::GroupCall::GroupCall(gc) => {
-            let room = build_room_from_tl(
+            let mut room = build_room_from_tl(
                 c,
-                chat,
+                chat.or_else(|| watching.map(|story| story.peer)),
                 &gc,
                 &resp.participants,
                 resp.participants_next_offset,
             );
+            if watching.is_some() {
+                listener::restrict(&mut room);
+            }
             let should_load_channels = room.has_broadcast_timeline();
-            if let Some(chat) = chat {
+            if let Some(chat) = chat.filter(|_| watching.is_none()) {
                 c.chat_group_calls.insert(chat.stable_key(), room.call_ref);
             }
             c.group_call.room = Some(room);
@@ -1027,6 +1067,36 @@ fn broadcast_end(c: &mut TelegramClient, id: i64) {
 pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::UpdateGroupCall) {
     if u.live_story {
         super::story_extras::live::call_update(c, u);
+        let Some(story) = c.group_call.watching_story else {
+            return;
+        };
+        if u.peer
+            .as_ref()
+            .is_some_and(|peer| peer_to_chat_id(peer) != story.peer)
+        {
+            return;
+        }
+        match &u.call {
+            enums::GroupCall::Discarded(gc) if gc.id == story.target.call.id => listener::end(c),
+            enums::GroupCall::GroupCall(gc) if gc.id == story.target.call.id && !gc.conference => {
+                if let Some(room) = c
+                    .group_call
+                    .room
+                    .as_mut()
+                    .filter(|r| r.call_ref == story.target.call && r.version <= gc.version)
+                {
+                    let route = room.stream_dc_id;
+                    apply_tl_call_to_room(room, gc);
+                    listener::restrict(room);
+                    if route != room.stream_dc_id {
+                        room.stream_channels.clear();
+                        super::broadcast::route_changed(c);
+                    }
+                    c.mark_dirty_slices(DirtySlices::CALL);
+                }
+            }
+            _ => {}
+        }
         return;
     }
     let peer_chat = u.peer.as_ref().map(peer_to_chat_id);
@@ -1051,6 +1121,10 @@ pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::Updat
             };
             if let Some(chat) = peer_chat {
                 c.chat_group_calls.insert(chat.stable_key(), call_ref);
+            }
+            if c.group_call.watching_story.is_some() {
+                refresh_active_chat_call(c);
+                return;
             }
             let target = peer_chat
                 .or_else(|| c.group_call.room.as_ref().and_then(|r| r.chat))
@@ -1140,6 +1214,13 @@ pub(crate) fn on_live_participants_update(
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    if c.group_call.watching_story.is_some() {
+        connection::cancel_pending(c);
+        c.group_call_seq = c.group_call_seq.wrapping_add(1);
+        clear_room(c);
+        c.group_call.error = Some("Disconnected. Reopen the live story to watch again.".into());
+        c.mark_dirty_slices(DirtySlices::CALL);
+    }
     super::group_call_stream::rtmp::clear(c);
     if c.room_audio.is_some() {
         super::room_audio::stop(c);

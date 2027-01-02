@@ -45,6 +45,8 @@ pub enum StoryMediaKind {
     Photo,
     /// Video story.
     Video,
+    /// A live stream linked to this story, independent of the publisher's regular call.
+    Live(crate::GroupCallRef),
     /// Other or unsupported media kind.
     Other,
 }
@@ -350,7 +352,7 @@ pub struct StoryEntry {
     pub expire_date: i32,
     /// Optional caption text.
     pub caption: String,
-    /// Media category (`Photo`, `Video`, `Other`).
+    /// Media category, including a call reference while live.
     pub media_kind: StoryMediaKind,
     /// Short media description shown when full bytes are unavailable.
     pub media_summary: String,
@@ -378,6 +380,38 @@ pub struct StoryEntry {
     pub overlays: StoryOverlays,
     /// Original attribution when reposted from another story or channel post (`L938`).
     pub repost_source: Option<StoryRepostSource>,
+}
+
+/// Exact stream displayed by an incoming story card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct StoryBroadcast {
+    /// Story publisher, independent of the viewer identity.
+    pub peer: ChatId,
+    /// Story and call selected together.
+    pub target: LiveStoryTarget,
+    /// Telegram's expiration time for this story in Unix seconds.
+    pub expires: i32,
+}
+
+impl StoryEntry {
+    /// Returns a listener destination only for incoming live media.
+    #[must_use]
+    pub fn broadcast(&self) -> Option<StoryBroadcast> {
+        let StoryMediaKind::Live(call) = self.media_kind else {
+            return None;
+        };
+        if self.outgoing
+            || self.id <= 0
+            || !matches!(self.peer, ChatId::User(_) | ChatId::Channel(_))
+        {
+            return None;
+        }
+        Some(StoryBroadcast {
+            peer: self.peer,
+            target: LiveStoryTarget { id: self.id, call },
+            expires: self.expire_date,
+        })
+    }
 }
 
 /// One peer ring in the horizontal Stories tray.
