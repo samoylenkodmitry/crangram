@@ -722,3 +722,93 @@ fn queued_repeat_keeps_the_last_message_in_view_after_leaving_the_picker() {
         matches!(actions.borrow().as_slice(), [ScheduledAction::SetRepeat { original, .. }] if original.id == ScheduledId(20))
     );
 }
+
+#[test]
+fn a_remote_edit_keeps_typing_and_requires_review_before_saving_the_latest_version() {
+    let snap = queue(OutboxStatus::Ready);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let actions = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&actions);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::Scheduled(CHAT, action) = cmd {
+            sink.borrow_mut().push(action);
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), observer, None);
+    robot.set_viewport(320, 640);
+    robot.wait_for_motion();
+    tap(&mut robot, "scheduled-content-42");
+    tap(&mut robot, "scheduled-body");
+    assert!(robot.shell_mut().on_paste("🦀"));
+    robot.wait_for_motion();
+    let mut remote = snap;
+    let row = &mut Arc::make_mut(remote.outbox.as_mut().expect("queue")).messages[0];
+    row.text = "Remote ••••".into();
+    row.body.as_mut().expect("text").text = "Remote plan".into();
+    row.context.reply = Some("A different passage".into());
+    let reviewed = row.clone();
+    updates.set(remote.clone());
+    robot.wait_for_motion();
+    robot.find_by_tag("scheduled-edit-conflict").assert_exists();
+    robot.find_by_text("Remote ••••").assert_exists();
+    robot.find_by_text("A different passage").assert_exists();
+    assert!(!robot.find_by_text("Remote plan").exists());
+    assert!(!robot.find_by_tag("scheduled-save").exists());
+    tap(&mut robot, "scheduled-review");
+    assert!(actions.borrow().is_empty());
+    assert!(!robot.find_by_tag("scheduled-edit-conflict").exists());
+    tap(&mut robot, "scheduled-save");
+    let saved = match actions.borrow().as_slice() {
+        [ScheduledAction::Edit { original, text }] if original == &reviewed => text.clone(),
+        other => panic!("expected one edit against the reviewed row, got {other:?}"),
+    };
+    assert!(saved.contains("🦀"));
+    assert_eq!(saved.replace("🦀", ""), "Check the report");
+    let row = &mut Arc::make_mut(remote.outbox.as_mut().expect("queue")).messages[0];
+    row.text = saved.clone().into();
+    row.body.as_mut().expect("text").text = saved.into();
+    updates.set(remote);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("scheduled-editor").exists());
+}
+
+#[test]
+fn a_late_confirmation_keeps_newer_input_but_a_move_to_another_topic_closes_the_editor() {
+    let snap = queue(OutboxStatus::Ready);
+    let updates = coroflow::MutableStateFlow::new(snap.clone());
+    let submitted = Rc::new(RefCell::new(String::new()));
+    let sink = Rc::clone(&submitted);
+    let observer = crangram_ui::PreviewCommands::new(move |cmd| {
+        if let ClientCommand::Scheduled(CHAT, ScheduledAction::Edit { text, .. }) = cmd {
+            *sink.borrow_mut() = text;
+        }
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), observer, None);
+    tap(&mut robot, "scheduled-content-42");
+    tap(&mut robot, "scheduled-body");
+    assert!(robot.shell_mut().on_paste("one"));
+    robot.wait_for_motion();
+    tap(&mut robot, "scheduled-save");
+    let saved = submitted.borrow().clone();
+    assert!(saved.contains("one"));
+    tap(&mut robot, "scheduled-body");
+    assert!(robot.shell_mut().on_paste("two"));
+    robot.wait_for_motion();
+    let mut next = snap;
+    let row = &mut Arc::make_mut(next.outbox.as_mut().expect("queue")).messages[0];
+    row.text = saved.clone().into();
+    row.body.as_mut().expect("text").text = saved.into();
+    updates.set(next.clone());
+    robot.wait_for_motion();
+    tap(&mut robot, "scheduled-review");
+    tap(&mut robot, "scheduled-save");
+    assert!(submitted.borrow().contains("two"));
+    Arc::make_mut(next.outbox.as_mut().expect("queue")).messages[0]
+        .context
+        .topic_id = Some(23);
+    updates.set(next);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("scheduled-editor").exists());
+}

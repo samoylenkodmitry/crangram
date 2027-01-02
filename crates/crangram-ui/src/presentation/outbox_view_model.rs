@@ -1,9 +1,11 @@
 //! Confirm against the exact queued message the user selected.
 
+use std::sync::Arc;
+
 use coroflow::{MainScope, MutableStateFlow, StateFlow};
 use crangram_client::{
     ClientCommand, OutboxStatus, ScheduleRepeat, ScheduledAction, ScheduledMessage,
-    ScheduledUpload, client::DraftTarget,
+    ScheduledOutbox, ScheduledRecovery, ScheduledUpload, client::DraftTarget,
 };
 
 use crate::data::TelegramRepository;
@@ -20,6 +22,25 @@ pub(crate) enum Selection {
 }
 
 impl Selection {
+    /// Only the text editor can survive a replacement. Keep it scoped to the same
+    /// destination and field. A new protection rule invalidates the old editor.
+    pub(crate) fn current<'a>(&self, queue: &'a ScheduledOutbox) -> Option<&'a ScheduledMessage> {
+        let original = self.message();
+        let current = queue.messages.iter().find(|row| row.id == original.id)?;
+        if current == original {
+            return Some(current);
+        }
+        if !matches!(self, Self::Edit(_)) || original.context.topic_id != current.context.topic_id {
+            return None;
+        }
+        let before = original.body.as_ref()?;
+        let now = current.body.as_ref()?;
+        (before.field == now.field
+            && (before.revision.is_none() || now.revision.is_some())
+            && !matches!(now.recovery, Some(ScheduledRecovery::Changed(_))))
+        .then_some(current)
+    }
+
     pub(crate) fn message(&self) -> &ScheduledMessage {
         match self {
             Self::Edit(row)
@@ -38,6 +59,7 @@ pub(crate) struct OutboxViewModel {
     target: DraftTarget,
     telegram: TelegramRepository,
     selection: MutableStateFlow<Option<Selection>>,
+    submitted: MutableStateFlow<Option<Arc<str>>>,
     retiming: MutableStateFlow<Option<ScheduledUpload>>,
 }
 
@@ -48,6 +70,7 @@ impl OutboxViewModel {
             target,
             telegram,
             selection: MutableStateFlow::new(None),
+            submitted: MutableStateFlow::new(None),
             retiming: MutableStateFlow::new(None),
         }
     }
@@ -60,13 +83,20 @@ impl OutboxViewModel {
         self.selection.as_state_flow()
     }
 
-    pub(crate) fn on_queue_changed(&self, queue: Option<&crangram_client::ScheduledOutbox>) {
+    pub(crate) fn on_queue_changed(&self, queue: Option<&ScheduledOutbox>) {
         let current = queue
             .filter(|view| view.chat == self.target.chat && view.topic_id == self.target.topic_id);
-        if let Some(selection) = self.selection.value()
-            && current.is_none_or(|view| !view.messages.contains(selection.message()))
-        {
-            self.selection.set(None);
+        if let Some(selection) = self.selection.value() {
+            let latest = current.and_then(|view| selection.current(view));
+            let confirmed = matches!(&selection, Selection::Edit(_))
+                && latest
+                    .and_then(|row| row.body.as_ref())
+                    .is_some_and(|body| {
+                        self.submitted.value().is_some_and(|text| text == body.text)
+                    });
+            if latest.is_none() || confirmed {
+                self.on_select(None);
+            }
         }
         if let Some(upload) = self.retiming.value()
             && current.is_none_or(|view| !view.uploads.contains(&upload))
@@ -76,7 +106,29 @@ impl OutboxViewModel {
     }
 
     pub(crate) fn on_select(&self, selection: Option<Selection>) {
+        self.submitted.set(None);
         self.selection.set(selection);
+    }
+
+    pub(crate) fn on_editor_input(&self, text: &str) {
+        if self
+            .submitted
+            .value()
+            .is_some_and(|sent| sent.as_ref() != text)
+        {
+            self.submitted.set(None);
+        }
+    }
+
+    // Review changes the base revision only. Saving requires a separate action.
+    pub(crate) fn on_review(&self, latest: &ScheduledMessage) {
+        if let Some(view) = self.telegram.outbox().value()
+            && let Some(selection @ Selection::Edit(_)) = self.selection.value()
+            && selection.current(&view) == Some(latest)
+            && self.ready(latest)
+        {
+            self.on_select(Some(Selection::Edit(latest.clone())));
+        }
     }
 
     pub(crate) fn retiming(&self) -> StateFlow<Option<ScheduledUpload>> {
@@ -135,6 +187,7 @@ impl OutboxViewModel {
             && self.ready(&original)
         {
             // Keep the field until Telegram replaces the original. A failed save can be retried.
+            self.submitted.set(Some(Arc::from(text.as_str())));
             self.dispatch(ScheduledAction::Edit { original, text });
         }
     }
