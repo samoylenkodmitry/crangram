@@ -135,6 +135,31 @@ fn auto_download_rules_load_save_per_network_and_gating_work() {
 }
 
 #[test]
+fn local_playback_choices_survive_restart_without_changing_transfer_permissions() {
+    use crangram_client::{AutoplayMedia, MediaAutoplay, TelegramClient};
+    let mut app = SignedIn::new(|_| Reply::Silence);
+    let initial = app.client.snapshot().data_usage;
+    assert!(initial.autoplay.gifs);
+    assert!(!initial.autoplay.videos);
+    for change in [AutoplayMedia::Gifs(false), AutoplayMedia::Videos(true)] {
+        app.client.dispatch(ClientCommand::SetMediaAutoplay(change));
+    }
+    app.client = TelegramClient::new();
+    let restored = app.client.snapshot().data_usage;
+    assert_eq!(
+        restored.autoplay,
+        MediaAutoplay {
+            gifs: false,
+            videos: true
+        }
+    );
+    assert_eq!(restored.wifi, initial.wifi);
+    assert_eq!(restored.cellular, initial.cellular);
+    assert_eq!(restored.roaming, initial.roaming);
+    assert_eq!(restored.rule_sync, initial.rule_sync);
+}
+
+#[test]
 fn download_rules_survive_restart_and_wait_for_an_explicit_retry_after_rejection() {
     use crangram_client::{DownloadRuleSync, TelegramClient};
     let saves = Arc::new(Mutex::new(Vec::new()));

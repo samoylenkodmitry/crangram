@@ -1230,9 +1230,49 @@ impl MediaPlayerViewModel {
         });
     }
 
+    pub(crate) fn on_retry_missing_gif(&self, chat: ChatId, id: i64) {
+        if chat.is_secret() || self.private_playback() {
+            return;
+        }
+        let active = self.state.value().active_video;
+        if let Some(viewer) = active {
+            if !viewer.is_gif || !viewer.stream.is_of(chat, id) {
+                return;
+            }
+            self.on_close_video();
+        }
+        if find_message(
+            &self.telegram.messages().value(),
+            self.telegram.discussion().value().as_deref(),
+            chat,
+            id,
+        )
+        .is_some_and(|msg| {
+            msg.local_document().is_none()
+                && matches!(
+                    msg.attachment,
+                    Some(MessageAttachment::Video {
+                        is_gif: true,
+                        downloading: false,
+                        ..
+                    })
+                )
+        }) {
+            self.download(chat, id);
+        }
+    }
+
     fn download(&self, chat: ChatId, message_id: i64) {
         self.telegram
             .dispatch(ClientCommand::DownloadDocument { chat, message_id });
+    }
+
+    #[cfg(feature = "video")]
+    pub(crate) fn cached_video(&self, chat: ChatId, id: i64, size: u64) -> MediaStream {
+        let stream = MediaStream::new(chat, id, size);
+        self.telegram
+            .dispatch(ClientCommand::PreviewCachedVideo(stream.clone()));
+        stream
     }
 
     // The file starts to play before all of it is here.

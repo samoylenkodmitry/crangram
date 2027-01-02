@@ -487,25 +487,49 @@ pub(crate) fn VideoAttachment(
     } else {
         None
     };
+    let autoplay = crate::motion::local_autoplay().current();
+    let resumed = cranpose::prelude::local_lifecycle_state().current()
+        == cranpose::prelude::LifecycleState::Resumed;
+    let preview_video = cfg!(feature = "video")
+        && resumed
+        && autoplay.videos
+        && media_state.active_video.is_none()
+        && media_state.active_round.is_none()
+        && downloaded
+        && data.can_save
+        && !data.is_round
+        && !data.is_gif
+        && !data.spoiler
+        && !chat.is_secret()
+        && data.size_bytes > 0;
     let progressive = loads && crate::media_player::gif_can_stream(&data);
     let can_expand = data.is_gif && !veiled && (downloaded || (progressive && percent.is_some()));
     // Keep the range reader with the card when its player moves to the viewer.
+    let still_gif = data.is_gif
+        && !autoplay.gifs
+        && downloaded
+        && data.mime_type.eq_ignore_ascii_case("image/gif")
+        && data
+            .thumb_bytes
+            .as_ref()
+            .is_none_or(|bytes| bytes.is_empty());
     let clip = if data.is_gif
         && !veiled
         && (downloaded || progressive)
-        && crate::motion::is_gif_autoplay_allowed()
-        && !crate::motion::is_motion_reduced()
+        && resumed
+        && (autoplay.gifs || still_gif)
     {
         Some(crate::media_player::rememberGifSource(&data))
     } else {
         None
     };
-    let inline_clip = clip.filter(|_| {
-        !media_state
-            .active_video
-            .as_ref()
-            .is_some_and(|video| video.stream.is_of(chat, message_id))
-    });
+    let inline_clip = clip.filter(|_| media_state.active_video.is_none());
+    let image_gif = data.mime_type.eq_ignore_ascii_case("image/gif");
+    let show_play = inline_clip.is_none()
+        || (still_gif
+            && inline_clip.is_some_and(|item| {
+                item.read(|source| matches!(source, crate::media_player::GifSource::Cached(_)))
+            }));
     let badge = if data.is_round {
         format_duration(data.duration_secs.max(0) as u32)
     } else if data.is_gif {
@@ -546,7 +570,11 @@ pub(crate) fn VideoAttachment(
                     spoiler_revealed.set(true);
                     return;
                 }
-                let reader = clip.and_then(|source| source.get_non_reactive().reader());
+                let source = clip.map(|source| source.get_non_reactive());
+                if image_gif && matches!(source, Some(crate::media_player::GifSource::Missing)) {
+                    return;
+                }
+                let reader = source.and_then(crate::media_player::GifSource::reader);
                 if can_expand || reader.is_some() {
                     media_vm
                         .get()
@@ -570,21 +598,20 @@ pub(crate) fn VideoAttachment(
             }
             if let Some(source) = inline_clip {
                 InlineGifSurface(data.clone(), source, percent.is_some(), media_vm, palette);
-            } else if let Some(raw) = data.thumb_bytes.clone().filter(|b| !b.is_empty()) {
-                let prefix = format!("vid-thumb-{}-{message_id}", chat.stable_key());
-                let key = content_image_key(&prefix, &raw);
-                let request = ImageRequest::bytes(key, raw.to_arc());
-                AsyncImage(
-                    request,
-                    Some(data.file_name.clone()),
-                    Modifier::empty().fill_max_size(),
+            } else if preview_video {
+                #[cfg(feature = "video")]
+                crate::media_player::CachedVideoPreview(&data, media_vm);
+            } else {
+                crate::media_player::ThumbShutter(
+                    chat,
+                    message_id,
+                    data.thumb_bytes.clone(),
+                    data.file_name.clone(),
                     ContentScale::Crop,
-                    || {},
-                    |_| {},
                 );
             }
 
-            if inline_clip.is_none() {
+            if show_play && !preview_video {
                 Box(
                     crate::glass::panel(
                         Modifier::empty().size_points(46.0, 46.0),

@@ -46,7 +46,27 @@ pub(crate) fn is_motion_reduced() -> bool {
         || power_reduced
 }
 
-pub(crate) fn is_gif_autoplay_allowed() -> bool {
+pub(crate) fn local_autoplay() -> CompositionLocal<crangram_client::MediaAutoplay> {
+    thread_local! {
+        static PLAYBACK: std::cell::OnceCell<CompositionLocal<crangram_client::MediaAutoplay>> =
+            const { std::cell::OnceCell::new() };
+    }
+    PLAYBACK.with(|slot| {
+        slot.get_or_init(|| compositionLocalOf(crangram_client::MediaAutoplay::default))
+            .clone()
+    })
+}
+
+pub(crate) fn effective_autoplay(
+    mut prefs: crangram_client::MediaAutoplay,
+) -> crangram_client::MediaAutoplay {
+    let motion = !is_motion_reduced();
+    prefs.gifs &= motion && is_gif_autoplay_allowed();
+    prefs.videos &= motion && is_video_autoplay_allowed();
+    prefs
+}
+
+fn is_gif_autoplay_allowed() -> bool {
     !matches!(
         POWER_SAVING_EFFECT.with(Cell::get),
         PowerSavingEffect::Active(prefs) if prefs.disable_autoplay_gifs

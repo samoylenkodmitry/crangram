@@ -225,9 +225,10 @@ pub use community_discovery::{
 pub mod contacts_manage;
 mod data_usage;
 pub use data_usage::{
-    AutoDownloadRuleSet, CacheRetention, CacheScope, DataUsageCounters, DataUsageSettingsState,
-    DataUsageTotals, DownloadRuleSync, FILE_LIMIT_PRESETS, MediaUsageKind, NetworkKind,
-    PHOTO_LIMIT_PRESETS, TransferDirection, VIDEO_LIMIT_PRESETS, format_byte_size,
+    AutoDownloadRuleSet, AutoplayMedia, CacheRetention, CacheScope, DataUsageCounters,
+    DataUsageSettingsState, DataUsageTotals, DownloadRuleSync, FILE_LIMIT_PRESETS, MediaAutoplay,
+    MediaUsageKind, NetworkKind, PHOTO_LIMIT_PRESETS, TransferDirection, VIDEO_LIMIT_PRESETS,
+    format_byte_size,
 };
 mod data_portability;
 pub use data_portability::{

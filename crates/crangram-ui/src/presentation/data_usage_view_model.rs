@@ -108,6 +108,11 @@ impl DataUsageViewModel {
             .dispatch(ClientCommand::LoadAutoDownloadSettings);
     }
 
+    pub(crate) fn on_autoplay(&self, change: crangram_client::AutoplayMedia) {
+        self.telegram
+            .dispatch(ClientCommand::SetMediaAutoplay(change));
+    }
+
     pub(crate) fn on_set_active_network(&self, network: NetworkKind) {
         self.telegram
             .dispatch(ClientCommand::SetActiveNetwork(network));

@@ -124,6 +124,34 @@ fn a_cleared_cache_shows_in_the_message_and_the_file_loads_again() {
 }
 
 #[test]
+fn autoplay_uses_only_complete_cached_video_and_never_requests_missing_parts() {
+    use crangram_client::{AutoplayMedia, MediaStream};
+
+    let size = PART + 71;
+    let (asked, answer) = cinema(size, |_| None);
+    let mut app = SignedIn::new(answer);
+    wait_for_film(&mut app);
+    let preview = |app: &mut SignedIn| {
+        let reader = MediaStream::new(CHAT, i64::from(FILM), size as u64);
+        app.client
+            .dispatch(ClientCommand::PreviewCachedVideo(reader.clone()));
+        read(app, &reader, 0, 32)
+    };
+    let enable = |enabled| ClientCommand::SetMediaAutoplay(AutoplayMedia::Videos(enabled));
+    app.client.dispatch(enable(true));
+    assert!(preview(&mut app).is_err());
+    assert!(lock(&asked).is_empty());
+
+    download(&mut app);
+    wait_for_whole_film(&mut app);
+    lock(&asked).clear();
+    assert_eq!(preview(&mut app).expect("local film"), film(0..32));
+    app.client.dispatch(enable(false));
+    assert!(preview(&mut app).is_err());
+    assert!(lock(&asked).is_empty());
+}
+
+#[test]
 fn a_file_of_a_download_plays_and_saves_without_a_request() {
     let size = (3 << 20) + 5;
     let (asked, answer) = cinema(size, |_| None);

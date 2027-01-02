@@ -427,9 +427,39 @@ impl CacheRetention {
     }
 }
 
+/// Change to a single autoplay preference without overwriting the other choice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoplayMedia {
+    /// Enable or disable GIF images and Telegram MP4 animations.
+    Gifs(bool),
+    /// Enable or disable muted previews of local videos.
+    Videos(bool),
+}
+
+/// Local playback choices for one account. These never grant permission to transfer a file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MediaAutoplay {
+    /// Allow muted animation loops in messages.
+    pub gifs: bool,
+    /// Allow muted previews of downloaded videos.
+    pub videos: bool,
+}
+
+impl Default for MediaAutoplay {
+    fn default() -> Self {
+        // Preserve playback choices from versions before independent switches.
+        Self {
+            gifs: true,
+            videos: false,
+        }
+    }
+}
+
 /// Public snapshot slice for automatic download rules and local data usage (`M13`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataUsageSettingsState {
+    /// Account preferences on this device, independent of network profiles.
+    pub autoplay: MediaAutoplay,
     /// Currently active network profile used for live auto-download decisions.
     pub active_network: NetworkKind,
     /// Auto-download rules for Wi-Fi connections.
@@ -493,6 +523,7 @@ impl DataUsageSettingsState {
 impl Default for DataUsageSettingsState {
     fn default() -> Self {
         Self {
+            autoplay: MediaAutoplay::default(),
             active_network: NetworkKind::WiFi,
             wifi: AutoDownloadRuleSet::default_wifi(),
             cellular: AutoDownloadRuleSet::default_cellular(),

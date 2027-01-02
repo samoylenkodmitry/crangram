@@ -226,6 +226,13 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         crate::motion::PowerSavingEffect::Inactive
     });
     crate::motion::set_user_reduce_motion(appearance_prefs.reduce_motion);
+    let usage = services
+        .get()
+        .telegram
+        .data_usage()
+        .collectAsStateWithLifecycle();
+    let autoplay = derivedStateOf(move || usage.read(|settings| settings.autoplay)).get();
+    let autoplay = crate::motion::effective_autoplay(autoplay);
     let layout_direction = if localization.rtl {
         cranpose::LayoutDirection::Rtl
     } else {
@@ -273,6 +280,7 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
                         [
                             local_indication().provides(soft_indication(colors)),
                             local_appearance().provides(look),
+                            crate::motion::local_autoplay().provides(autoplay),
                             crate::device_lock::local_lock().provides(gate),
                             local_safe_area_insets().provides(safe_area),
                             local_cover().provides(Some(cover)),

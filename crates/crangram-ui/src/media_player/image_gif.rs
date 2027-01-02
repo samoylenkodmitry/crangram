@@ -33,7 +33,12 @@ pub(super) fn Inline(
     thumb: Option<SharedBytes>,
     palette: CrangramPalette,
 ) {
-    match rememberGifImage(bytes.to_arc(), GifPlayback::Loop).value() {
+    let playback = if crate::motion::local_autoplay().current().gifs {
+        GifPlayback::Loop
+    } else {
+        GifPlayback::Still
+    };
+    match rememberGifImage(bytes.to_arc(), playback).value() {
         ImageLoadState::Ready(bitmap) => {
             Image(
                 BitmapPainter(bitmap),
@@ -59,6 +64,26 @@ pub(super) fn Inline(
             );
         }
     }
+}
+
+#[composable]
+pub(super) fn Missing(
+    chat: ChatId,
+    id: i64,
+    vm: Handle<MediaPlayerViewModel>,
+    palette: CrangramPalette,
+) {
+    if chat.is_secret() {
+        GifHint("GIF unavailable", palette);
+        return;
+    }
+    crate::widgets::PillButton(
+        "Download GIF again".to_owned(),
+        palette.surface_elevated,
+        palette.text_primary,
+        Modifier::empty().test_tag(format!("gif-redownload-{id}")),
+        move || vm.get().on_retry_missing_gif(chat, id),
+    );
 }
 
 #[derive(Clone, PartialEq)]
@@ -104,7 +129,7 @@ pub(super) fn Viewer(
                             );
                         }),
                         File::Loading => GifHint("Opening GIF…", palette),
-                        File::Missing => GifHint("GIF unavailable", palette),
+                        File::Missing => Missing(chat, id, vm, palette),
                     }
                     Row(
                         Modifier::empty().align(Alignment::TOP_END),

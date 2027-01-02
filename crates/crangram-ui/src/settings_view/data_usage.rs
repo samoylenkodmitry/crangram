@@ -5,9 +5,9 @@ mod retention;
 use std::sync::Arc;
 
 use crangram_client::{
-    AutoDownloadRuleSet, CacheRetention, CacheScope, DataUsageCounters, DataUsageSettingsState,
-    DownloadRuleSync, FILE_LIMIT_PRESETS, NetworkKind, PHOTO_LIMIT_PRESETS, VIDEO_LIMIT_PRESETS,
-    format_byte_size,
+    AutoDownloadRuleSet, AutoplayMedia, CacheRetention, CacheScope, DataUsageCounters,
+    DataUsageSettingsState, DownloadRuleSync, FILE_LIMIT_PRESETS, MediaAutoplay, NetworkKind,
+    PHOTO_LIMIT_PRESETS, VIDEO_LIMIT_PRESETS, format_byte_size,
 };
 use cranpose::{
     liquid::LiquidTheme,
@@ -214,6 +214,8 @@ fn DataUsageDialogBody(
                                     );
 
                                     GlassHairline(palette, 2.0, 2.0);
+                                    PlaybackChoices(st.autoplay, vm, palette);
+                                    GlassHairline(palette, 2.0, 2.0);
                                     CacheRetentionSection(
                                         st.cache_retention,
                                         st.pending_retention_chats,
@@ -295,6 +297,38 @@ fn NetworkTabsSection(
         selected_net.set(kind);
         vm.get().on_set_active_network(kind);
     });
+}
+
+#[composable]
+fn PlaybackChoices(
+    choices: MediaAutoplay,
+    vm: Handle<DataUsageViewModel>,
+    palette: CrangramPalette,
+) {
+    Text(
+        "Autoplay media",
+        Modifier::empty(),
+        text_style(14.0, FontWeight::SEMI_BOLD, palette.text_primary),
+    );
+    SwitchRow(
+        SwitchLabel::new("GIFs", "data-autoplay-gifs")
+            .note("Play animations in messages as they load."),
+        choices.gifs,
+        palette,
+        move |enabled| vm.get().on_autoplay(AutoplayMedia::Gifs(enabled)),
+    );
+    SwitchRow(
+        SwitchLabel::new("Videos", "data-autoplay-videos")
+            .note("Preview downloaded videos without sound."),
+        choices.videos,
+        palette,
+        move |enabled| vm.get().on_autoplay(AutoplayMedia::Videos(enabled)),
+    );
+    Text(
+        "These choices apply to this account on this device. Power saving and Reduce Motion can pause previews.",
+        Modifier::empty(),
+        text_style(12.5, FontWeight::NORMAL, palette.text_secondary),
+    );
 }
 
 #[composable]
