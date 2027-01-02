@@ -15,7 +15,7 @@ use cranpose_animation::animateFloatAsState;
 use cranpose_coroflow::Handle;
 
 use crate::{
-    icons::{IconButtonSpec, IconKind, VectorIconButtonWithModifier},
+    icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     presentation::{DialogListViewModel, SearchStep},
     theme::CrangramPalette,
     widgets::{Callback, ConnectionDot, FocusRef, SearchInput, StyledSearchField},
@@ -32,14 +32,20 @@ const EDGE: f32 = 8.0;
 pub(crate) const BESIDE_BUTTON: f32 = EDGE + HEIGHT + 2.0;
 const GAP: f32 = 4.0;
 
-/// The search of the chat list: its text, its focus and whether its field is open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SearchFocus {
+    Field,
+    Button,
+}
+
+/// The search of the chat list and the control that should receive focus.
 #[derive(Clone)]
 pub(crate) struct SearchField {
     pub(crate) input: SearchInput,
     pub(crate) focus: FocusRef,
     pub(crate) open: MutableState<bool>,
-    /// The field takes the focus as soon as it is on screen.
-    pub(crate) wants_focus: MutableState<bool>,
+    button: FocusRef,
+    pending_focus: MutableState<Option<SearchFocus>>,
 }
 
 impl PartialEq for SearchField {
@@ -55,14 +61,15 @@ impl SearchField {
             input: SearchInput::new(query),
             focus: FocusRef::new(),
             open: mutableStateOf(!query.is_empty()),
-            wants_focus: mutableStateOf(false),
+            button: FocusRef::new(),
+            pending_focus: mutableStateOf(None),
         }
     }
 
     /// Opens the field and gives it the focus.
     pub(crate) fn start(&self) {
         self.open.set(true);
-        self.wants_focus.set(true);
+        self.pending_focus.set(Some(SearchFocus::Field));
     }
 
     pub(crate) fn clear(&self, vm: Handle<DialogListViewModel>) {
@@ -77,8 +84,25 @@ impl SearchField {
         vm.get()
             .on_filters(crangram_client::GlobalFilters::default());
         self.open.set(false);
-        self.wants_focus.set(false);
+        self.pending_focus.set(Some(SearchFocus::Button));
     }
+}
+
+// Request focus only once the destination exists. Reduced motion can skip the
+// intermediate animation frames entirely.
+#[composable]
+fn FocusSearchControl(search: &SearchField, target: SearchFocus) {
+    let pending = search.pending_focus;
+    let focus = match target {
+        SearchFocus::Field => search.focus.clone(),
+        SearchFocus::Button => search.button.clone(),
+    };
+    LaunchedEffect(pending.get() == Some(target), async move |_| {
+        if pending.get_non_reactive() == Some(target) {
+            focus.request_focus();
+            pending.set(None);
+        }
+    });
 }
 
 /// The header holds the menu, `tabs` and the search.
@@ -193,10 +217,14 @@ fn HeaderButtons(
                 Spacer(Modifier::empty().size_points(HEIGHT, HEIGHT));
             } else {
                 let search = search.clone();
+                FocusSearchControl(&search, SearchFocus::Button);
                 VectorIconButtonWithModifier(
                     IconKind::Search,
                     round,
-                    Modifier::empty().test_tag("open-search-btn"),
+                    Modifier::empty()
+                        .focus_requester(search.button.as_requester())
+                        .content_description("Search chats")
+                        .test_tag("open-search-btn"),
                     move || search.start(),
                 );
             }
@@ -214,14 +242,10 @@ fn OpenSearch(
     palette: CrangramPalette,
     vm: Handle<DialogListViewModel>,
 ) {
-    let wants_focus = search.wants_focus;
-    let focus = search.focus.clone();
-    LaunchedEffect(wants_focus.get(), async move |_| {
-        if wants_focus.get_non_reactive() {
-            focus.request_focus();
-            wants_focus.set(false);
-        }
-    });
+    let open = search.open.get();
+    if open {
+        FocusSearchControl(&search, SearchFocus::Field);
+    }
     let on_clear = search.clone();
     let on_close = search.clone();
     let focus_manager = local_focus_manager().current();
@@ -237,6 +261,17 @@ fn OpenSearch(
         }),
         BoxSpec::new(),
         move || {
+            if !open {
+                // Retire the IME and microphone as soon as the user closes
+                // search. Only the glass and magnifier finish the animation.
+                Box(
+                    crate::glass::field(Modifier::empty().fill_max_size(), palette.surface)
+                        .padding_symmetric(12.0, 0.0),
+                    BoxSpec::new().content_alignment(Alignment::CENTER_START),
+                    move || VectorIcon(IconKind::Search, palette.text_muted, 15.0),
+                );
+                return;
+            }
             let on_clear = on_clear.clone();
             StyledSearchField(
                 search.input,
@@ -293,11 +328,16 @@ fn OpenSearch(
             }),
         BoxSpec::new(),
         move || {
+            if !open {
+                return;
+            }
             let search = on_close.clone();
             VectorIconButtonWithModifier(
                 IconKind::Close,
                 IconButtonSpec::round(palette.surface, palette.text_primary, BUTTON),
-                Modifier::empty().test_tag("close-search-btn"),
+                Modifier::empty()
+                    .content_description("Close chat search")
+                    .test_tag("close-search-btn"),
                 move || {
                     let _ = focus_manager.clear_focus();
                     search.close(vm);

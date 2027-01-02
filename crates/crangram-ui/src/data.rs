@@ -40,6 +40,14 @@ pub(crate) struct AppServices {
 }
 
 impl AppServices {
+    pub(crate) fn for_visit(&self, visit: telegram_repository::AccountVisit) -> Self {
+        Self {
+            telegram: self.telegram.for_visit(visit),
+            appearance: self.appearance.clone(),
+            glass: Rc::clone(&self.glass),
+        }
+    }
+
     pub(crate) fn live() -> Self {
         Self {
             telegram: TelegramRepository::live(),

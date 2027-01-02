@@ -5,7 +5,7 @@ use coroflow::MainScope;
 use crangram_client::model::AppSnapshot;
 use crangram_client::{
     DiscussionAction,
-    model::{AuthStage, ChatId, ClientCommand},
+    model::{ChatId, ClientCommand},
 };
 use cranpose::{
     MutableState,
@@ -191,6 +191,7 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
         });
     }
 
+    let visit = services.get().telegram.visit().collectAsState().get();
     let auth_slice = services
         .get()
         .telegram
@@ -253,7 +254,7 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
     ApplySystemBars(colors.is_dark);
     let locked = lock_state.is_some_and(|state| !state.admits_content());
     ProtectScreenCapture(locked);
-    if !matches!(auth_slice.auth, AuthStage::Authorized) {
+    if !visit.authorized {
         AppBadgeCount(0);
     }
 
@@ -261,7 +262,6 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
     let cover = rememberCover();
     cranpose::ProvideLayoutDirection(layout_direction, move || {
         LiquidTheme(colors.liquid_theme(), move || {
-            let signed_in = matches!(auth_slice.auth, AuthStage::Authorized);
             let live = LiveGlass {
                 tuning: glass,
                 is_dark: colors.is_dark,
@@ -283,19 +283,34 @@ fn CrangramRoot(services: Handle<AppServices>, initial_overlays: InitialOverlays
                                 BoxSpec::new(),
                                 move || Wallpaper(colors),
                             );
-                            if let (Some(vm), Some(state)) = (gate, lock_state)
-                                && !state.admits_content()
-                            {
-                                crate::device_lock::LockScreen(vm, state, colors);
-                            } else if signed_in {
-                                AuthorizedShell(services, glass_vm, initial_overlays, colors);
-                            } else {
+                            // Navigation, keyboard focus, pending dictation and delayed
+                            // searches belong to this account. Keep the store across a
+                            // temporary app lock but retire it on switch or sign-out.
+                            key(visit, move || {
                                 ViewModelStoreOwner(move || {
-                                    SwipeBackArea(Modifier::empty().fill_max_size(), move || {
-                                        AuthView(services, colors);
-                                    });
+                                    let screens =
+                                        rememberHandle(move || services.get().for_visit(visit));
+                                    if let (Some(vm), Some(state)) = (gate, lock_state)
+                                        && !state.admits_content()
+                                    {
+                                        crate::device_lock::LockScreen(vm, state, colors);
+                                    } else if visit.authorized {
+                                        AuthorizedShell(
+                                            screens,
+                                            glass_vm,
+                                            initial_overlays,
+                                            colors,
+                                        );
+                                    } else {
+                                        SwipeBackArea(
+                                            Modifier::empty().fill_max_size(),
+                                            move || {
+                                                AuthView(screens, colors);
+                                            },
+                                        );
+                                    }
                                 });
-                            }
+                            });
                         },
                     );
                 });
