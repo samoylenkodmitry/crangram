@@ -872,13 +872,18 @@ fn owners_can_move_or_rename_a_shortcut_and_cancel_deletion() {
 type AutomaticChanges = Rc<RefCell<Vec<crangram_client::BusinessReplyChange>>>;
 
 fn automatic_page(
-    greeting: Option<crangram_client::BusinessReply>,
+    previous: Option<crangram_client::BusinessReply>,
 ) -> (support::Robot, AutomaticChanges) {
     let (mut snap, _) = shortcut_review();
     let profile = &mut snap.self_extended_profile;
     profile.loaded = true;
     profile.quick_replies.status = crangram_client::QuickReplyStatus::Ready;
-    profile.greeting = greeting;
+    if let Some(rule) = previous {
+        match rule.timing {
+            crangram_client::ReplyTiming::Greeting { .. } => profile.greeting = Some(rule),
+            crangram_client::ReplyTiming::Away { .. } => profile.away = Some(rule),
+        }
+    }
     let commands = Rc::new(RefCell::new(Vec::new()));
     let sink = Rc::clone(&commands);
     let mut robot = render(snap, move |cmd| {
@@ -969,6 +974,59 @@ fn automatic_away_rule_needs_a_complete_period_and_supports_offline_only() {
         }
     );
     assert!(rule.audience.exclude_selected);
+}
+
+#[test]
+fn custom_away_dates_and_edits_survive_schedule_and_tab_changes() {
+    use crangram_client::{
+        AwaySchedule, BusinessAudience, BusinessReply, BusinessReplyChange, ReplyTiming, ShortcutId,
+    };
+    let start = i32::try_from(crangram_client::schedule_now()).expect("Telegram time") + 3600;
+    let schedule = AwaySchedule::Custom {
+        start,
+        end: start + 3600,
+    };
+    let previous = BusinessReply {
+        shortcut: ShortcutId(5),
+        timing: ReplyTiming::Away {
+            schedule,
+            offline_only: true,
+        },
+        audience: BusinessAudience {
+            contacts: true,
+            ..Default::default()
+        },
+    };
+    let (mut robot, commands) = automatic_page(Some(previous.clone()));
+    pick_segment(&mut robot, "Away");
+    automatic_tap(&mut robot, "automatic-offline");
+    automatic_tap(&mut robot, "automatic-always");
+    automatic_tap(&mut robot, "automatic-custom");
+    assert!(robot.find_by_tag("automatic-save").exists());
+    pick_segment(&mut robot, "Greeting");
+    pick_segment(&mut robot, "Away");
+    assert!(commands.borrow().is_empty());
+    automatic_tap(&mut robot, "automatic-save");
+    let log = commands.borrow();
+    let [
+        BusinessReplyChange::Save {
+            previous: Some(before),
+            rule,
+        },
+    ] = log.as_slice()
+    else {
+        panic!("one change to the away rule")
+    };
+    assert_eq!(before, &previous);
+    assert_eq!(
+        rule.timing,
+        ReplyTiming::Away {
+            schedule,
+            offline_only: false
+        }
+    );
+    assert_eq!(rule.audience, previous.audience);
+    assert_eq!(rule.shortcut, previous.shortcut);
 }
 
 #[test]
