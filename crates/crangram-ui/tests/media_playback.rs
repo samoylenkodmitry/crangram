@@ -1457,6 +1457,58 @@ mod players {
     }
 
     #[test]
+    fn cached_video_autoplay_stays_muted_and_manual_play_uses_the_regular_player() {
+        install_players();
+        let size = FILM_BYTES + 137;
+        let mut video = film(false);
+        if let MessageAttachment::Video {
+            downloaded,
+            size_bytes,
+            ..
+        } = &mut video
+        {
+            *downloaded = true;
+            *size_bytes = size;
+        }
+        let mut snap = snapshot_with_message(message_with_attachment(FILM, video), 1.0);
+        let server = coroflow::MutableStateFlow::new(snap.clone());
+        let commands = Rc::new(RefCell::new(Vec::new()));
+        let sink = Rc::clone(&commands);
+        let mut robot = support::render_commands(
+            snap.clone(),
+            PreviewCommands::new(move |cmd| sink.borrow_mut().push(cmd))
+                .with_snapshots(server.as_state_flow()),
+            None,
+        );
+        assert!(stream_player(size).is_none());
+        snap.data_usage.autoplay.videos = true;
+        server.set(snap);
+        robot.wait_for_idle();
+        let (preview, role) = stream_player(size).expect("local preview");
+        assert_eq!(role, AudioRole::Muted);
+        assert!(
+            commands
+                .borrow()
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::PreviewCachedVideo(_)))
+        );
+        assert!(
+            !commands
+                .borrow()
+                .iter()
+                .any(|cmd| matches!(cmd, ClientCommand::StreamMedia(_)))
+        );
+        preview.set_playback_state(PlayerState::Ready);
+        preview.notify_rendered_first_frame();
+        robot.wait_for_idle();
+        assert!(robot.find_by_tag("video-card-45").click());
+        robot.wait_for_idle();
+        let (_, role) = stream_player(size).expect("regular viewer");
+        assert_eq!(role, AudioRole::Primary);
+        assert!(!robot.find_by_tag("video-preview-45").exists());
+    }
+
+    #[test]
     fn a_film_plays_and_stops_loading_while_it_loads() {
         install_players();
         let commands = Rc::new(RefCell::new(Vec::new()));

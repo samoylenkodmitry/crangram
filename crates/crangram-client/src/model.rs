@@ -3610,6 +3610,8 @@ pub enum ClientCommand {
     },
     /// Brings the bytes of a video or an audio file while its player reads the stream.
     StreamMedia(MediaStream),
+    /// Opens only complete local video parts for muted playback. Never requests a missing part.
+    PreviewCachedVideo(MediaStream),
     /// Recover an audio track after its history page has left memory.
     PlayQueueTrack {
         /// Player reader for the original message and size.
@@ -5665,6 +5667,8 @@ pub enum ClientCommand {
     LoadAutoDownloadSettings,
     /// Selects the active network profile (`Wi-Fi`, `Cellular`, or `Roaming`) for auto-download gating.
     SetActiveNetwork(crate::NetworkKind),
+    /// Changes one automatic playback choice for this account on this device.
+    SetMediaAutoplay(crate::AutoplayMedia),
     /// Saves automatic download rules for one network profile (`account.saveAutoDownloadSettings`).
     SaveAutoDownloadRules {
         /// Target network profile.

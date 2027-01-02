@@ -173,6 +173,41 @@ pub(super) fn open_target(
     Ok((media, document))
 }
 
+// Do not call open_target here. An eviction between rendering and opening must
+// leave a thumbnail, never enqueue parts or start a quality lookup on Telegram.
+pub(super) fn cached_preview(
+    c: &TelegramClient,
+    stream: &crate::MediaStream,
+) -> Option<ProgressiveMedia> {
+    let (chat, id) = (stream.chat(), stream.message_id());
+    if !c.data_usage.state.autoplay.videos || chat.is_secret() || stream.selection().is_some() {
+        return None;
+    }
+    let MessageAttachment::Video {
+        downloaded: true,
+        is_gif: false,
+        is_round: false,
+        spoiler: false,
+        size_bytes,
+        ..
+    } = exportable(c, chat, id)?
+    else {
+        return None;
+    };
+    let size = u64::try_from(*size_bytes).ok()?;
+    if size == 0 || stream.size() != size {
+        return None;
+    }
+    let target = c.pending_doc_downloads.get(&(chat.stable_key(), id))?;
+    let uri = DocumentId::of(target)?.uri();
+    let cache = c.media_cache.as_ref()?;
+    if !cache.contains(&uri) {
+        return None;
+    }
+    let media = cache.open_media(&uri, size, DOWNLOAD_PART_BYTES as u64);
+    media.is_whole().then_some(media)
+}
+
 /// Loads missing parts and retains the original authorization for an optional save.
 pub(super) fn start(
     c: &mut TelegramClient,

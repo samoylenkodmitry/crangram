@@ -1310,10 +1310,23 @@ pub(crate) fn InlineGifSurface(
         }
     });
     let source = clip.get();
+    if source == GifSource::Missing {
+        ThumbShutter(chat, message_id, thumb_bytes, file_name, ContentScale::Crop);
+        if data.mime_type.eq_ignore_ascii_case("image/gif") {
+            image_gif::Missing(chat, message_id, media_vm, palette);
+        } else {
+            GifHint("GIF preview unavailable", palette);
+        }
+        return;
+    }
     if let GifSource::Cached(bytes) = &source
         && crangram_client::storage::sniff_media_mime(bytes.as_slice(), "") == "image/gif"
     {
         image_gif::Inline(bytes, file_name, chat, message_id, thumb_bytes, palette);
+        return;
+    }
+    // An image that turns out to be a video must still respect the GIF switch.
+    if !crate::motion::local_autoplay().current().gifs {
         return;
     }
     #[cfg(feature = "video")]
@@ -1369,12 +1382,7 @@ pub(crate) fn InlineGifSurface(
             return;
         }
         ThumbShutter(chat, message_id, thumb_bytes, file_name, ContentScale::Crop);
-        let hint = if source == GifSource::Missing {
-            "Tap to open GIF"
-        } else {
-            "Opening GIF…"
-        };
-        GifHint(hint, palette);
+        GifHint("Opening GIF…", palette);
     }
     #[cfg(not(feature = "video"))]
     {
@@ -1400,8 +1408,63 @@ fn GifHint(text: &'static str, palette: CrangramPalette) {
     );
 }
 
+#[cfg(feature = "video")]
 #[composable]
-fn ThumbShutter(
+pub(crate) fn CachedVideoPreview(
+    data: &crate::media_cards::VideoViewData,
+    vm: Handle<MediaPlayerViewModel>,
+) {
+    let chat = data.chat;
+    let id = data.message_id;
+    let Ok(size) = u64::try_from(data.size_bytes) else {
+        return;
+    };
+    let identity = (chat, id, size);
+    let source = rememberKeyed(identity, |_| mutableStateOf(None));
+    LaunchedEffect(identity, async move |_| {
+        source.set(Some(vm.get().cached_video(chat, id, size)));
+    });
+    let name = data.file_name.clone();
+    let thumb = data.thumb_bytes.clone();
+    let Some(stream) = source.get() else {
+        ThumbShutter(chat, id, thumb, name, ContentScale::Crop);
+        return;
+    };
+    let player = rememberPlayerWith(|builder| builder.with_audio_role(AudioRole::Muted));
+    let mime = crangram_client::storage::playable_mime(&data.mime_type, &name);
+    let item = rememberStreamItem(&stream, &mime);
+    PlayMedia(player.clone(), item, MediaPlayback::Loop);
+    let error = rememberPlayerError(&player);
+    ContentFrame(
+        player,
+        Modifier::empty()
+            .fill_max_size()
+            .test_tag(format!("video-preview-{id}")),
+        ContentScale::Crop,
+        move || {
+            ThumbShutter(chat, id, thumb.clone(), name.clone(), ContentScale::Crop);
+            crate::icons::VectorIcon(IconKind::Play, Color::from_rgb_u8(255, 255, 255), 24.0);
+        },
+    );
+    if error.read(Option::is_none) {
+        Box(
+            Modifier::empty()
+                .align(Alignment::TOP_END)
+                .padding(6.0)
+                .background(Color::from_rgba_u8(6, 16, 30, 155))
+                .rounded_corners(12.0)
+                .content_description("Muted video preview")
+                .padding(4.0),
+            BoxSpec::new(),
+            move || {
+                crate::icons::VectorIcon(IconKind::Muted, Color::from_rgb_u8(255, 255, 255), 16.0)
+            },
+        );
+    }
+}
+
+#[composable]
+pub(crate) fn ThumbShutter(
     chat: ChatId,
     message_id: i64,
     thumb_bytes: Option<SharedBytes>,

@@ -30,6 +30,7 @@ use crate::{
 
 /// Blob store namespace owning all CranGram persisted records.
 pub const STORE_NAMESPACE: &str = "crangram";
+pub(crate) const MEDIA_AUTOPLAY: &str = "media_autoplay_v1";
 pub(crate) const DOWNLOAD_RULES: &str = "download_rules_v1";
 pub(crate) const SCHEDULE_OFFSETS: &str = "schedule_offsets_v1";
 pub(crate) const DEVICE_LOCATIONS: &str = "device_locations_v1";
@@ -732,6 +733,7 @@ pub fn clear_account_blobs(
         "downloads_v1",
         "recent_v1",
         DOWNLOAD_RULES,
+        MEDIA_AUTOPLAY,
         "data_usage_v1",
         CACHE_RETENTION_KEY,
         MEDIA_TIMES_KEY,

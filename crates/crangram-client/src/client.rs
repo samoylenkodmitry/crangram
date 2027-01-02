@@ -3122,6 +3122,13 @@ impl TelegramClient {
                 duration_secs,
             } => downloads::restore::play(self, stream, duration_secs),
             ClientCommand::StreamMedia(stream) => messaging::handle_stream_media(self, &stream),
+            ClientCommand::PreviewCachedVideo(stream) => {
+                if let Some(media) = downloads::cached_preview(self, &stream) {
+                    stream.play_parts(media);
+                } else {
+                    stream.fail("Video preview unavailable.");
+                }
+            }
             ClientCommand::LoadMoreForumTopics(chat) => {
                 if self.active_chat == Some(chat) || self.share_forum == Some(chat) {
                     let page = if self.forum_topics.contains_key(&chat.stable_key()) {
@@ -4596,6 +4603,9 @@ impl TelegramClient {
             }
             ClientCommand::LoadAutoDownloadSettings => {
                 data_usage::handle_load_settings(self);
+            }
+            ClientCommand::SetMediaAutoplay(change) => {
+                data_usage::set_autoplay(self, change);
             }
             ClientCommand::SetActiveNetwork(network) => {
                 data_usage::handle_set_active_network(self, network);

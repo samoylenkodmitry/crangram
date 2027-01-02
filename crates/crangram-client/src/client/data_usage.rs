@@ -1,6 +1,8 @@
 // Client RPC orchestration for account.getAutoDownloadSettings,
 // account.saveAutoDownloadSettings, and persisted local data usage tracking (M13).
 
+mod autoplay;
+pub(super) use autoplay::set_autoplay;
 mod profiles;
 mod retention;
 mod rules;
@@ -44,6 +46,7 @@ impl DataUsageRuntime {
             ..DataUsageSettingsState::default()
         };
         profiles::restore(session, &mut state);
+        autoplay::restore(session, &mut state);
         Self {
             state,
             server: None,
@@ -307,6 +310,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
     profiles::clear(&c.session);
+    autoplay::clear(&c.session);
     let key = crate::storage::scoped_key_for_session(&c.session, DATA_USAGE_KEY);
     let store = blob_store();
     let _ = store.remove(STORE_NAMESPACE, &key);
