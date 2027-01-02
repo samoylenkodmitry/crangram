@@ -158,6 +158,31 @@ impl DraftTarget {
         Self { chat, topic_id }
     }
 
+    /// A topic-less post in a forum goes to General. A selected topic survives
+    /// navigation, so retries must check this target instead of the visible chat.
+    pub(super) fn topic_restriction(self, c: &TelegramClient) -> Option<&'static str> {
+        let ChatId::Channel(id) = self.chat else {
+            return None;
+        };
+        let chat = c.chats.get(&id)?;
+        if !chat.is_forum {
+            return self
+                .topic_id
+                .is_some()
+                .then_some("This chat no longer has forum topics.");
+        }
+        if !chat.can_post || chat.history_forbidden {
+            return Some("You can no longer post in this forum.");
+        }
+        c.forum_topics
+            .get(&self.chat.stable_key())?
+            .posting_restriction(
+                self.topic_id.unwrap_or(crate::TopicHistory::GENERAL),
+                chat,
+                c.session.user_id,
+            )
+    }
+
     pub(super) fn is_active(self, c: &TelegramClient) -> bool {
         c.active_chat == Some(self.chat) && c.topic_id() == self.topic_id
     }

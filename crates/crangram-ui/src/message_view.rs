@@ -686,10 +686,18 @@ pub(crate) fn MessagePane(
     let forum_page = vm.get().forum_page().collectAsStateWithLifecycle().get();
     let forum_paging = state.messages.forum_paging;
     let in_forum = is_active
-        && (!state.messages.forum_topics.is_empty()
+        && (state.messages.forum_manage.posting_restriction.is_some()
+            || !state.messages.forum_topics.is_empty()
             || forum_paging != crangram_client::ForumPaging::Complete);
     let topics_open = in_forum && forum_page == ForumPage::Topics;
-    let can_post = contact_policy.can_send() && dialog.as_ref().is_none_or(|d| d.can_post);
+    let topic_notice = state
+        .messages
+        .forum_manage
+        .posting_restriction
+        .filter(|_| is_active);
+    let can_post = topic_notice.is_none()
+        && contact_policy.can_send()
+        && dialog.as_ref().is_none_or(|d| d.can_post);
     // A rich paste can send an attachment immediately, even without a focused editor.
     let accepts_paste =
         is_active && can_post && conversation_visible && !topics_open && !search_open;
@@ -1964,6 +1972,8 @@ pub(crate) fn MessagePane(
                     );
                 } else if !contact_policy.can_send() {
                     ContactBar(contact_policy, palette, vm);
+                } else if let Some(reason) = topic_notice {
+                    TopicNotice(reason, chat_id, palette, vm);
                 } else if !can_post && !pending_secret {
                     Unfolding(is_muted, move || UnmuteBar(chat_id, palette, vm));
                 } else {
@@ -2278,6 +2288,44 @@ fn ScrollToBottomFab(
                     },
                 );
             }
+        },
+    );
+}
+
+#[composable]
+fn TopicNotice(
+    reason: &'static str,
+    chat: ChatId,
+    palette: CrangramPalette,
+    vm: Handle<ChatViewModel>,
+) {
+    let bottom = window_insets().safe_area.bottom;
+    Row(
+        crate::glass::panel(
+            Modifier::empty()
+                .fill_max_width()
+                .padding_each(12.0, 6.0, 12.0, bottom + 8.0),
+            23.0,
+            palette.surface,
+        )
+        .test_tag("forum-posting-restriction")
+        .padding_symmetric(14.0, 10.0),
+        RowSpec::new()
+            .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
+            .vertical_alignment(VerticalAlignment::CenterVertically),
+        move || {
+            Text(
+                reason,
+                Modifier::empty().weight(1.0),
+                text_style(14.0, FontWeight::MEDIUM, palette.text_primary),
+            );
+            PillButton(
+                "Choose topic".into(),
+                palette.accent,
+                palette.text_on_accent,
+                Modifier::empty().test_tag("forum-choose-topic"),
+                move || vm.get().on_show_topics(chat),
+            );
         },
     );
 }

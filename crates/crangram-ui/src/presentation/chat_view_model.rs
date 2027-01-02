@@ -867,7 +867,8 @@ impl ChatViewModel {
         let state = self.ui_state.value();
         if state.active_chat == Some(chat)
             && (action == crangram_client::MessageRecovery::Dismiss
-                || (state.dialog.is_none_or(|d| d.can_post)
+                || (state.messages.forum_manage.posting_restriction.is_none()
+                    && state.dialog.is_none_or(|d| d.can_post)
                     && self.connection().value().can_submit_message()))
             && state
                 .messages

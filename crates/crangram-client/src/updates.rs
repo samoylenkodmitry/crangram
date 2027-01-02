@@ -218,6 +218,8 @@ pub struct ChatRecord {
     pub message_price_stars: Option<std::num::NonZeroU64>,
     /// Whether this megagroup has Telegram Forum Topics enabled.
     pub is_forum: bool,
+    /// Telegram permits the creator and topic managers to post in closed topics.
+    pub can_manage_topics: bool,
     /// Whether the logged-in user can post messages into this group or channel.
     pub can_post: bool,
     /// Whether the logged-in user has permission to pin or unpin messages here.
@@ -768,6 +770,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 linked_monoforum_id: None,
                 message_price_stars: None,
                 is_forum: false,
+                can_manage_topics: false,
                 can_post: !c.left && !c.deactivated,
                 can_pin,
                 can_delete_for_everyone,
@@ -923,6 +926,9 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                     .and_then(|amount| u64::try_from(amount).ok())
                     .and_then(std::num::NonZeroU64::new),
                 is_forum: c.forum,
+                can_manage_topics: !c.min
+                    && !c.left
+                    && (c.creator || c.admin_rights.as_ref().is_some_and(|r| r.manage_topics)),
                 can_post,
                 can_pin,
                 can_delete_for_everyone,
@@ -995,6 +1001,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             linked_monoforum_id: None,
             message_price_stars: None,
             is_forum: false,
+            can_manage_topics: false,
             can_post: false,
             can_pin: false,
             can_delete_for_everyone: false,
@@ -1044,6 +1051,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             linked_monoforum_id: None,
             message_price_stars: None,
             is_forum: false,
+            can_manage_topics: false,
             can_post: false,
             can_pin: false,
             can_delete_for_everyone: false,
@@ -1095,6 +1103,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 linked_monoforum_id: None,
                 message_price_stars: None,
                 is_forum: false,
+                can_manage_topics: false,
                 can_post: false,
                 can_pin: false,
                 can_delete_for_everyone: false,
@@ -1154,6 +1163,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             linked_monoforum_id: None,
             message_price_stars: None,
             is_forum: false,
+            can_manage_topics: false,
             can_post: false,
             can_pin: false,
             can_delete_for_everyone: false,

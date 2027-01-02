@@ -42,6 +42,13 @@ impl AlbumRoute {
         }
     }
 
+    fn topic_restriction(self, c: &TelegramClient) -> Option<&'static str> {
+        match self {
+            Self::Chat(target) => target.topic_restriction(c),
+            Self::Discussion(_) => None,
+        }
+    }
+
     fn destination(self, c: &TelegramClient) -> Option<Destination> {
         let route = match self {
             Self::Chat(target) => Thread::Chat(target.topic_id),
@@ -559,6 +566,11 @@ fn prepare(c: &mut TelegramClient, payment: Option<AlbumPayment>) {
     let Some(route) = c.album_store.route else {
         return;
     };
+    if let Some(reason) = route.topic_restriction(c) {
+        c.album_store.state.error = Some(reason.into());
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
     let chat = route.chat();
     if c.album_store.state.schedule.is_none()
         && let Some(reason) = super::slow_mode::restriction(c, chat)
@@ -910,6 +922,10 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
         return;
     };
     if in_flight.batch_id != batch_id {
+        return;
+    }
+    if let Some(reason) = in_flight.route.topic_restriction(c) {
+        fail_batch(c, batch_id, reason.into());
         return;
     }
     let chat = in_flight.route.chat();

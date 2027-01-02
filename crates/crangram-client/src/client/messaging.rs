@@ -147,6 +147,12 @@ pub(super) fn handle_send_text(
             )
         }
     };
+    if let Some(reason) = target.topic_restriction(c) {
+        if schedule.is_some() {
+            super::scheduled_text::fail_for(c, target, reason.into());
+        }
+        return DispatchFeedback::rejected(c, reason.into());
+    }
     if let ChatId::Secret(secret_id) = chat {
         if external.is_some() {
             return DispatchFeedback::rejected(c, "Select a cloud chat for this reply.".into());

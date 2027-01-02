@@ -202,6 +202,7 @@ fn topic_context_menu_supports_pin_reorder_close_hide_restore_general_and_confir
     hidden_snap.forum_manage = ForumManageState {
         busy: false,
         general_hidden: true,
+        posting_restriction: Some("General is hidden."),
         status_message: Some("General topic hidden.".into()),
         error: None,
     };

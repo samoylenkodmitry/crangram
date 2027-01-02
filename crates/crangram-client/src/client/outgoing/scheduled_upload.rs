@@ -204,6 +204,9 @@ pub(in crate::client) fn recover_upload(
         c.pending_random_ids.remove(&id);
         return Ok(());
     }
+    if let Some(reason) = pending.target().topic_restriction(c) {
+        return Err(reason.into());
+    }
     let (Some(row), Some(request)) = (pending.schedule_row.as_deref(), pending.retry()) else {
         return Err("This attachment is unavailable.".into());
     };

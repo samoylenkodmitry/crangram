@@ -186,7 +186,13 @@ pub(crate) fn handle_send_existing_document(
     file_reference: Vec<u8>,
     reply_to_id: Option<i64>,
 ) {
-    let reply_to = super::DraftTarget::active(c, chat).reply_header(reply_to_id);
+    let target = super::DraftTarget::active(c, chat);
+    if let Some(reason) = target.topic_restriction(c) {
+        c.status_banner = Some(reason.into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
+    let reply_to = target.reply_header(reply_to_id);
     handle_send_existing_document_with_reply(
         c,
         chat,

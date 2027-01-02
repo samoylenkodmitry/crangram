@@ -2010,6 +2010,17 @@ fn ingest_profiles(
                 }
                 c.mark_dirty_slices(DirtySlices::CHAT_INFO);
             }
+            if (c.active_chat == Some(cid) || c.share_forum == Some(cid))
+                && c.chats.get(&rec.id).is_some_and(|old| {
+                    old.is_forum != rec.is_forum
+                        || (rec.is_forum
+                            && (old.can_manage_topics != rec.can_manage_topics
+                                || old.can_post != rec.can_post
+                                || old.history_forbidden != rec.history_forbidden))
+                })
+            {
+                c.mark_dirty_slices(DirtySlices::MESSAGES);
+            }
             let prev_protected = c.chats.get(&rec.id).map(|known| known.protected);
             let new_protected = rec.protected;
             if c.admin_log.chat == Some(cid) {

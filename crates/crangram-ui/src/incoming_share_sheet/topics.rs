@@ -161,7 +161,7 @@ fn TopicList(
             if rows.is_empty() && forum.paging != ForumPaging::Loading {
                 scope.item(move || {
                     Text(
-                        "No matching open topics.",
+                        "No matching topics where you can post.",
                         Modifier::empty().padding(8.0),
                         text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
                     );

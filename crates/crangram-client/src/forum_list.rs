@@ -1,5 +1,7 @@
 //! Telegram forum list pagination. The server may send a short page at any offset.
 
+mod posting;
+
 use std::collections::{HashMap, HashSet};
 
 use crangram_tl::api::{enums, functions, types};
@@ -89,6 +91,7 @@ pub struct ForumList {
     // A page may have been built before a message arrived on the updates stream.
     live: HashSet<i32>,
     general_hidden: bool,
+    posting: posting::Posting,
     page: Page,
 }
 
@@ -113,6 +116,7 @@ impl ForumList {
         closed: Option<crate::TopicClosedState>,
         hidden: Option<crate::GeneralTopicVisibility>,
     ) {
+        self.note_edit(topic_id, closed, hidden);
         if topic_id == crate::TopicHistory::GENERAL
             && let Some(vis) = hidden
         {
@@ -179,6 +183,7 @@ impl ForumList {
 
     /// Removes a deleted topic from the list.
     pub fn remove_topic(&mut self, topic_id: i32) {
+        self.posting.remove(topic_id);
         self.rows.retain(|r| r.id != topic_id);
         self.seen.remove(&topic_id);
         self.live.remove(&topic_id);
@@ -222,6 +227,7 @@ impl ForumList {
         if action == ForumRequest::Refresh {
             self.live.clear();
         }
+        self.posting.begin_page();
         self.page = Page::Loading(offset);
         Some(functions::messages::GetForumTopics {
             peer,
@@ -246,7 +252,7 @@ impl ForumList {
     /// the server reaches them. Local drafts take precedence over delayed responses.
     pub fn apply_page(
         &mut self,
-        response: types::messages::ForumTopics,
+        mut response: types::messages::ForumTopics,
         users: &HashMap<i64, UserRecord>,
         chats: &HashMap<i64, ChatRecord>,
         now_secs: i32,
@@ -260,6 +266,7 @@ impl ForumList {
         }
         let total = usize::try_from(response.count).unwrap_or_default();
         let last = Offset::last(&response);
+        self.reconcile_posting(&mut response);
         let mut new_ids = HashSet::new();
         let mut removed = HashSet::new();
         for item in &response.topics {
