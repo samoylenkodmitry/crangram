@@ -101,6 +101,47 @@ fn round_video_keeps_a_decodable_microphone_track_for_exactly_the_picture_durati
 }
 
 #[test]
+fn trimming_a_note_uses_the_first_omitted_frame_for_both_tracks() {
+    use crangram_client::camera_capture::encode_round_video_selection;
+    use crangram_voip::audio::{FRAME_SAMPLES_20MS, OPUS_SAMPLE_RATE, VoiceDecoder};
+
+    let frames = [0, 100, 450, 800].map(|t| solid_frame(64, 64, [80, 60, 40, 255], t));
+    let rate = OPUS_SAMPLE_RATE as usize;
+    let mut mic: Vec<f32> = (0..rate).map(|i| (i as f32 * 0.05).sin() * 0.4).collect();
+    // Speech on either side of the one selected frame must stay out of the file.
+    mic[rate / 10..rate * 45 / 100].fill(0.0);
+    let note = encode_round_video_selection(&frames, 64, &mic, 1..2).expect("one selected frame");
+    let mut reader = Mp4Reader::open(Cursor::new(note.bytes)).expect("trimmed note");
+    let video = reader
+        .tracks()
+        .iter()
+        .find(|track| track.kind == TrackKind::Video)
+        .expect("picture");
+    assert_eq!(video.sample_count, 1);
+    let audio = reader
+        .tracks()
+        .iter()
+        .find(|track| track.kind == TrackKind::Audio)
+        .expect("audio");
+    assert_eq!(
+        audio.edit_list[0].segment_duration,
+        u64::from(video.timescale) * 350 / 1000
+    );
+    let (id, count) = (audio.id, audio.sample_count);
+    let mut decoder = VoiceDecoder::new().expect("decoder");
+    let mut pcm = [0.0; FRAME_SAMPLES_20MS];
+    for index in 0..count {
+        let packet = reader.read_sample(id, index).expect("audio sample");
+        let n = decoder
+            .decode_frame(&packet.data, &mut pcm)
+            .expect("voice packet");
+        assert!(pcm[..n].iter().all(|sample| sample.abs() < 0.01));
+    }
+    assert!(encode_round_video_selection(&frames, 64, &mic, 2..2).is_err());
+    assert!(encode_round_video_selection(&frames, 64, &mic, 0..5).is_err());
+}
+
+#[test]
 fn one_minute_video_survives_the_old_thirty_second_cutoff_and_a_long_pause() {
     use std::time::Duration;
 
