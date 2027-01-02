@@ -4402,21 +4402,13 @@ pub enum ClientCommand {
         /// Telegram user ID to remove from contacts.
         user_id: i64,
     },
-    /// Persists the explicit opt-in preference for address-book contact syncing.
-    SetAddressBookSyncEnabled(bool),
-    /// Syncs changes in a full address-book snapshot when opt-in sync is enabled.
-    ImportAddressBook(Vec<crate::AddressBookContact>),
-    /// Imports a selected file without replacing device sync receipts.
-    ImportContactFile {
-        /// Account that opened the file picker.
+    /// Applies a contacts setting to the account that opened the control.
+    AddressBook {
+        /// Reviewed owner of the address book.
         account: crate::AccountKey,
-        /// Parsed phone numbers and names from this file.
-        contacts: Vec<crate::AddressBookContact>,
+        /// Requested sync, import, export or removal.
+        action: crate::AddressBookAction,
     },
-    /// Loads previously synced phone contacts stored on Telegram (`contacts.getSaved`).
-    LoadSavedContacts,
-    /// Turns off sync and removes saved numbers without Telegram accounts (`contacts.resetSaved`).
-    DeleteSyncedContacts,
     /// Loads all account privacy categories (`account.getPrivacy`).
     LoadPrivacySettings,
     /// Refreshes one account privacy category (`account.getPrivacy`).

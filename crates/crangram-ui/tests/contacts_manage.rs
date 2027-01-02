@@ -11,7 +11,9 @@ mod support;
 
 use std::{cell::RefCell, rc::Rc};
 
-use crangram_client::{ClientCommand, ContactSummary, ContactsSyncState, SavedPhoneContact};
+use crangram_client::{
+    AddressBookAction, ClientCommand, ContactSummary, ContactsSyncState, SavedPhoneContact,
+};
 use support::{conversation, render};
 
 #[test]
@@ -107,6 +109,16 @@ fn settings_address_book_sync_opt_in_and_reset_saved_confirmation() {
 
     let mut snap = conversation();
     snap.active_chat = None;
+    let owner = crangram_client::AccountKey::new(crangram_mtproto::Environment::Production, 7);
+    snap.accounts.active_account = Some(owner);
+    snap.contacts = vec![ContactSummary {
+        user_id: 42,
+        access_hash: 9999,
+        name: "Alice Smith".into(),
+        username: Some("alice".into()),
+        phone: None,
+        online: false,
+    }];
     snap.contacts_sync = ContactsSyncState {
         sync_enabled: false,
         saved_contacts: vec![SavedPhoneContact {
@@ -129,7 +141,7 @@ fn settings_address_book_sync_opt_in_and_reset_saved_confirmation() {
         commands
             .borrow()
             .iter()
-            .any(|cmd| matches!(cmd, ClientCommand::SetAddressBookSyncEnabled(true))),
+            .any(|cmd| matches!(cmd, ClientCommand::AddressBook {account, action: AddressBookAction::SetSync(true)} if *account == owner)),
         "toggle must opt in: {:?}",
         commands.borrow()
     );
@@ -139,8 +151,8 @@ fn settings_address_book_sync_opt_in_and_reset_saved_confirmation() {
         commands
             .borrow()
             .iter()
-            .any(|cmd| matches!(cmd, ClientCommand::LoadSavedContacts)),
-        "refresh must dispatch LoadSavedContacts"
+            .any(|cmd| matches!(cmd, ClientCommand::AddressBook {account, action: AddressBookAction::CheckSaved} if *account == owner)),
+        "refresh must dispatch CheckSaved"
     );
 
     tap_setting(&mut robot, "settings-contacts-reset-saved");
@@ -148,7 +160,7 @@ fn settings_address_book_sync_opt_in_and_reset_saved_confirmation() {
         !commands
             .borrow()
             .iter()
-            .any(|cmd| matches!(cmd, ClientCommand::DeleteSyncedContacts)),
+            .any(|cmd| matches!(cmd, ClientCommand::AddressBook {account, action: AddressBookAction::RemoveSavedNumbers} if *account == owner)),
         "delete synced contacts must require confirmation"
     );
     robot.find_by_tag("contacts-reset-dialog").assert_exists();
@@ -159,18 +171,32 @@ fn settings_address_book_sync_opt_in_and_reset_saved_confirmation() {
         !commands
             .borrow()
             .iter()
-            .any(|cmd| matches!(cmd, ClientCommand::DeleteSyncedContacts))
+            .any(|cmd| matches!(cmd, ClientCommand::AddressBook {account, action: AddressBookAction::RemoveSavedNumbers} if *account == owner))
     );
     tap_setting(&mut robot, "settings-contacts-reset-saved");
     robot.find_by_tag("contacts-reset-dialog").assert_exists();
-    assert!(robot.find_by_text("Confirm Delete Synced").click());
+    assert!(robot.find_by_text("Remove Saved Numbers").click());
     robot.wait_for_motion();
     assert!(
         commands
             .borrow()
             .iter()
-            .any(|cmd| matches!(cmd, ClientCommand::DeleteSyncedContacts)),
-        "confirmation must dispatch DeleteSyncedContacts: {:?}",
+            .any(|cmd| matches!(cmd, ClientCommand::AddressBook {account, action: AddressBookAction::RemoveSavedNumbers} if *account == owner)),
+        "confirmation must dispatch RemoveSavedNumbers: {:?}",
         commands.borrow()
     );
+
+    let removes_all = || {
+        commands.borrow().iter().any(|cmd| matches!(cmd,ClientCommand::AddressBook{account, action:AddressBookAction::RemoveAll{reviewed}} if *account==owner && reviewed.as_slice()==[42]))
+    };
+    tap_setting(&mut robot, "settings-contacts-review-all");
+    robot.find_by_tag("contacts-all-dialog").assert_exists();
+    robot.find_by_text("Alice Smith · @alice").assert_exists();
+    assert!(robot.find_by_tag("contacts-all-cancel").click());
+    robot.wait_for_motion();
+    assert!(!removes_all());
+    tap_setting(&mut robot, "settings-contacts-review-all");
+    assert!(robot.find_by_tag("contacts-all-confirm").click());
+    robot.wait_for_motion();
+    assert!(removes_all());
 }

@@ -4,6 +4,26 @@
 mod csv_import;
 pub use csv_import::parse_csv_contacts;
 
+/// An address-book action authorized for one signed-in account.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AddressBookAction {
+    /// Persist the user's device sync preference.
+    SetSync(bool),
+    /// Submit an opted-in device snapshot.
+    SyncDevice(Vec<AddressBookContact>),
+    /// Import only the file selected by the user.
+    ImportFile(Vec<AddressBookContact>),
+    /// Check the saved count through a contacts-only export.
+    CheckSaved,
+    /// Stop sync and remove numbers without Telegram accounts.
+    RemoveSavedNumbers,
+    /// Also remove the exact set of Telegram contacts from the confirmation screen.
+    RemoveAll {
+        /// Contact IDs shown before confirmation, excluding the signed-in user.
+        reviewed: Vec<i64>,
+    },
+}
+
 /// One address-book contact entry supplied for opt-in Telegram import (`contacts.importContacts`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddressBookContact {

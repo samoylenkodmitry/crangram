@@ -380,7 +380,7 @@ pub(crate) enum PendingRpc {
         origin: contacts_manage::ImportOrigin,
     },
     SavedContacts(contacts_manage::saved::Request),
-    ResetSavedContacts,
+    ContactRemoval(contacts_manage::removal::Request),
     GetExportedChatInvites {
         chat: ChatId,
         kind: invite_links::InviteListKind,
@@ -3761,35 +3761,8 @@ impl TelegramClient {
             ClientCommand::DeleteContact { user_id } => {
                 contacts_manage::handle_delete_contact(self, user_id);
             }
-            ClientCommand::SetAddressBookSyncEnabled(enabled) => {
-                contacts_manage::handle_set_sync_enabled(
-                    self,
-                    if enabled {
-                        contacts_manage::SyncOptIn::Enabled
-                    } else {
-                        contacts_manage::SyncOptIn::Disabled
-                    },
-                );
-            }
-            ClientCommand::ImportAddressBook(contacts) => {
-                contacts_manage::handle_import_address_book(
-                    self,
-                    contacts,
-                    contacts_manage::Book::Device,
-                );
-            }
-            ClientCommand::ImportContactFile { account, contacts } => {
-                if self.app_lock.admits_content() && self.session.account_key() == Some(account) {
-                    contacts_manage::handle_import_address_book(
-                        self,
-                        contacts,
-                        contacts_manage::Book::File,
-                    );
-                }
-            }
-            ClientCommand::LoadSavedContacts => contacts_manage::saved::check(self),
-            ClientCommand::DeleteSyncedContacts => {
-                contacts_manage::handle_delete_synced_contacts(self);
+            ClientCommand::AddressBook { account, action } => {
+                contacts_manage::dispatch(self, account, action);
             }
             ClientCommand::LoadPrivacySettings => privacy::handle_load_all(self),
             ClientCommand::LoadPrivacySetting(kind) => privacy::handle_load_one(self, kind),
@@ -5609,8 +5582,8 @@ impl TelegramClient {
             PendingRpc::SavedContacts(request) => {
                 contacts_manage::saved::receive(self, request, body);
             }
-            PendingRpc::ResetSavedContacts => {
-                contacts_manage::on_reset_saved_result(self, body);
+            PendingRpc::ContactRemoval(request) => {
+                contacts_manage::removal::receive(self, request, body, now_ms);
             }
             PendingRpc::GetExportedChatInvites { chat, kind, mode } => {
                 invite_links::on_exported_invites_result(self, chat, kind, mode, body);
@@ -7572,8 +7545,8 @@ impl TelegramClient {
                 contacts_manage::saved::failed(self, request, &error);
                 return;
             }
-            PendingRpc::ResetSavedContacts => {
-                contacts_manage::on_reset_saved_error(self, &error);
+            PendingRpc::ContactRemoval(request) => {
+                contacts_manage::removal::failed(self, request, &error);
                 return;
             }
             PendingRpc::GetPrivacy { .. } => {

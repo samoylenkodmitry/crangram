@@ -881,6 +881,10 @@ pub(crate) fn on_contacts(c: &mut TelegramClient, body: &[u8]) {
     else {
         return;
     };
+    apply_contacts(c, &data);
+}
+
+pub(super) fn apply_contacts(c: &mut TelegramClient, data: &types::contacts::Contacts) {
     ingest_users_chats(c, &data.users, &[]);
     c.contacts = data
         .contacts
