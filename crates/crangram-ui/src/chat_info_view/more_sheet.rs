@@ -8,6 +8,7 @@ use crangram_client::{
 };
 use crangram_voip::protocol::CallMedia;
 use cranpose::{clipboard_session::clipboard_write_text, liquid::LiquidSheetState, prelude::*};
+use cranpose_coroflow::StateFlowCollect;
 
 use super::{
     actions::{ProfileFacts, call},
@@ -182,22 +183,39 @@ fn CommonRows(rows: Rows, info: Arc<ChatInfoView>) {
         ProfilePart::Wallpaper,
     );
     let history = &info.history_cleanup;
-    if history.can_set_auto_delete {
+    if let Some(account) = rows
+        .ctx
+        .services
+        .get()
+        .telegram
+        .accounts()
+        .collectAsStateWithLifecycle()
+        .get()
+        .active_account
+    {
+        let review = crate::presentation::HistoryReview {
+            account,
+            chat,
+            options: *history,
+        };
+        if history.can_set_auto_delete {
+            Open(
+                rows.ctx,
+                GroupRow::new(IconKind::Clock, "Auto-delete", "info-auto-delete-btn")
+                    .kind(RowKind::Acts)
+                    .value(crangram_client::format_auto_delete_ttl(
+                        history.auto_delete_ttl,
+                    )),
+                ProfilePart::AutoDelete(review),
+            );
+        }
         Open(
             rows.ctx,
-            GroupRow::new(IconKind::Clock, "Auto-delete", "info-auto-delete-btn")
-                .kind(RowKind::Acts)
-                .value(crangram_client::format_auto_delete_ttl(
-                    history.auto_delete_ttl,
-                )),
-            ProfilePart::AutoDelete,
+            GroupRow::new(IconKind::Trash, "Clear history", "info-clear-btn")
+                .kind(RowKind::Destroys),
+            ProfilePart::Cleanup(review),
         );
     }
-    Open(
-        rows.ctx,
-        GroupRow::new(IconKind::Trash, "Clear history", "info-clear-btn").kind(RowKind::Destroys),
-        ProfilePart::Cleanup,
-    );
     let is_self = matches!(chat, ChatId::User(id) if rows.ctx.is_self(id));
     if !chat.is_secret() && !is_self {
         Act(

@@ -732,24 +732,42 @@ fn ProfileOverlay(
         ..
     } = ctx;
     let close = Callback::new(move || ctx.close_part());
-    match ctx.part.get() {
+    let part = ctx.part.get();
+    if let Some(ProfilePart::Cleanup(review) | ProfilePart::AutoDelete(review)) = part {
+        let owner = services
+            .get()
+            .telegram
+            .accounts()
+            .collectAsStateWithLifecycle()
+            .get()
+            .active_account;
+        if owner != Some(review.account)
+            || chat != review.chat
+            || info.chat != review.chat
+            || info.history_cleanup != review.options
+        {
+            crate::history_cleanup_dialog::HistoryChangedDialog(palette, close);
+            return;
+        }
+    }
+    match part {
         Some(ProfilePart::More) => MoreSheet(ctx, info, facts),
         Some(ProfilePart::Manage) => ManagePage(ctx, info, subtitle),
-        Some(ProfilePart::Cleanup) => crate::history_cleanup_dialog::HistoryCleanupDialog(
-            chat,
+        Some(ProfilePart::Cleanup(review)) => crate::history_cleanup_dialog::HistoryCleanupDialog(
+            review,
             info.title.clone(),
-            info.history_cleanup,
-            services,
+            ctx.settings,
             palette,
             close,
         ),
-        Some(ProfilePart::AutoDelete) => crate::history_cleanup_dialog::AutoDeleteTimerDialog(
-            chat,
-            info.history_cleanup.auto_delete_ttl,
-            services,
-            palette,
-            close,
-        ),
+        Some(ProfilePart::AutoDelete(review)) => {
+            crate::history_cleanup_dialog::AutoDeleteTimerDialog(
+                review,
+                ctx.settings,
+                palette,
+                close,
+            )
+        }
         Some(ProfilePart::Photo) => {
             let Some(photo) = info.avatar_bytes.clone().filter(|bytes| !bytes.is_empty()) else {
                 return;

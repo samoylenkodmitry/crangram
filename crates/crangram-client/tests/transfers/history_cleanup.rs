@@ -450,7 +450,7 @@ fn channel_history_delete_and_ttl_respect_permissions_and_live_updates() {
     assert!(app.tick_until(|c| c.snapshot().active_chat == Some(CHAT)));
 
     // Open non-admin channel: date-range delete & TTL update must send zero RPCs,
-    // and Everyone audience must clamp to for_everyone=false.
+    // A stale Everyone request must not erase the member's own history either.
     app.client
         .dispatch(ClientCommand::OpenChat(Some(member_chat)));
     assert!(app.tick_until(|c| {
@@ -492,6 +492,11 @@ fn channel_history_delete_and_ttl_respect_permissions_and_live_updates() {
             scope: HistoryDeleteScope::All,
             audience: HistoryDeleteAudience::Everyone,
         }));
+    app.client.tick();
+    assert!(channel_deletes.lock().expect("lock").is_empty());
+    assert_eq!(app.client.snapshot_ref().active_messages.len(), 1);
+    app.client
+        .dispatch(ClientCommand::ClearChatHistory(member_chat));
     assert!(app.tick_until(|c| c.snapshot().active_messages.is_empty()));
     assert_eq!(
         *channel_deletes.lock().expect("lock"),

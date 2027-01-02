@@ -26,6 +26,10 @@ fn info_snapshot(
     caps: HistoryCleanupCapabilities,
 ) -> crangram_client::AppSnapshot {
     let mut snap = conversation();
+    snap.accounts.active_account = Some(crangram_client::AccountKey::new(
+        crangram_mtproto::Environment::Production,
+        7,
+    ));
     snap.chat_info = Some(ChatInfoView {
         extended: Default::default(),
         chat,
@@ -283,4 +287,63 @@ fn basic_group_hides_date_range_but_keeps_everyone_toggle() {
     robot_group
         .find_by_tag("history-delete-revoke-toggle")
         .assert_exists();
+}
+
+#[test]
+fn changed_permissions_or_timer_require_a_fresh_history_review() {
+    use coroflow::MutableStateFlow;
+
+    let mut snap = info_snapshot(
+        ChatId::Channel(505),
+        "Team",
+        true,
+        HistoryCleanupCapabilities {
+            can_revoke_for_everyone: true,
+            can_set_auto_delete: true,
+            ..HistoryCleanupCapabilities::default()
+        },
+    );
+    let updates = MutableStateFlow::new(snap.clone());
+    let commands = crangram_ui::PreviewCommands::new(|cmd| {
+        assert!(!matches!(
+            cmd,
+            ClientCommand::ClearChatHistory(_)
+                | ClientCommand::DeleteChatHistory(_)
+                | ClientCommand::SetChatHistoryTtl { .. }
+        ));
+    })
+    .with_snapshots(updates.as_state_flow());
+    let mut robot = support::render_commands(snap.clone(), commands, None);
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("info-more").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("info-clear-btn").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("history-delete-revoke-toggle").click());
+    robot.wait_for_motion();
+    snap.chat_info
+        .as_mut()
+        .expect("profile")
+        .history_cleanup
+        .can_revoke_for_everyone = false;
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    robot.find_by_tag("history-review-changed").assert_exists();
+    assert!(!robot.find_by_tag("info-clear-confirm").exists());
+    assert!(robot.find_by_tag("history-review-dismiss").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("info-more").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("info-auto-delete-btn").click());
+    robot.wait_for_motion();
+    robot.find_by_tag("auto-delete-opt-604800").assert_exists();
+    snap.chat_info
+        .as_mut()
+        .expect("profile")
+        .history_cleanup
+        .auto_delete_ttl = 86_400;
+    updates.set(snap);
+    robot.wait_for_motion();
+    robot.find_by_tag("history-review-changed").assert_exists();
+    assert!(!robot.find_by_tag("auto-delete-opt-604800").exists());
 }

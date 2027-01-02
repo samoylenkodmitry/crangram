@@ -2,9 +2,8 @@
 // and per-chat / account-default automatic message deletion timers.
 
 use crangram_client::{
-    AUTO_DELETE_PRESETS, ChatId, ClientCommand, HistoryCleanupCapabilities, HistoryDay,
-    HistoryDeleteAudience, HistoryDeleteRequest, HistoryDeleteScope, SearchDates,
-    format_auto_delete_ttl, schedule_now,
+    AUTO_DELETE_PRESETS, ChatId, ClientCommand, HistoryDay, HistoryDeleteAudience,
+    HistoryDeleteScope, SearchDates, format_auto_delete_ttl, schedule_now,
 };
 use cranpose::{
     liquid::{CalendarDate, LiquidTheme},
@@ -21,6 +20,7 @@ use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
     list_actions::ActionDialog,
+    presentation::{ChatSettingsViewModel, HistoryReview},
     quiet_tap::QuietTap as _,
     schedule_picker::DayPicker,
     switch_row::{SwitchLabel, SwitchRow},
@@ -57,14 +57,49 @@ fn relative_range(days_back: i64) -> SearchDates {
 }
 
 #[composable]
+pub(crate) fn HistoryChangedDialog(palette: CrangramPalette, on_close: Callback) {
+    ActionDialog(on_close.clone(), move |place| {
+        let close = on_close.clone();
+        Column(
+            glass_modal_modifier(
+                place.padding(16.0).width_in(0.0, 380.0).fill_max_width(),
+                22.0,
+                palette,
+            )
+            .padding(16.0)
+            .test_tag("history-review-changed"),
+            ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(12.0)),
+            move || {
+                Text(
+                    "History settings changed. Reopen the chat menu to review the current options.",
+                    Modifier::empty(),
+                    text_style(16.0, FontWeight::MEDIUM, palette.text_primary),
+                );
+                let done = close.clone();
+                PillButton(
+                    "Close".into(),
+                    palette.surface,
+                    palette.accent_text,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("history-review-dismiss"),
+                    move || done.call(),
+                );
+            },
+        );
+    });
+}
+
+#[composable]
 pub(crate) fn HistoryCleanupDialog(
-    chat: ChatId,
+    review: HistoryReview,
     title: String,
-    caps: HistoryCleanupCapabilities,
-    services: Handle<AppServices>,
+    vm: Handle<ChatSettingsViewModel>,
     palette: CrangramPalette,
     on_close: Callback,
 ) {
+    let chat = review.chat;
+    let caps = review.options;
     let scope_mode = rememberMutableStateOf(|| DeleteScopeMode::All);
     let dates = rememberMutableStateOf(SearchDates::default);
     let picking_bound = rememberMutableStateOf(|| None::<DateBound>);
@@ -111,17 +146,15 @@ pub(crate) fn HistoryCleanupDialog(
 
     let close_bg = on_close.clone();
     ActionDialog(close_bg, move |place| {
-        let mode = if caps.can_delete_date_range {
-            scope_mode.get()
-        } else {
-            DeleteScopeMode::All
-        };
+        let mode = scope_mode.get();
         let current_dates = dates.get();
         let show_revoke = caps.can_revoke_for_everyone
             && !(matches!(chat, ChatId::Secret(_)) && matches!(mode, DeleteScopeMode::Range));
-        let revoke = show_revoke && revoke_everyone.get();
+        let revoke = revoke_everyone.get();
         let range_valid = !current_dates.is_empty() && current_dates.valid();
-        let can_confirm = matches!(mode, DeleteScopeMode::All) || range_valid;
+        let can_confirm = (!revoke || show_revoke)
+            && (matches!(mode, DeleteScopeMode::All)
+                || (caps.can_delete_date_range && range_valid));
         let peer_label = title.clone();
         let close_hdr = on_close.clone();
         let close_cancel = on_close.clone();
@@ -208,13 +241,18 @@ pub(crate) fn HistoryCleanupDialog(
                                     Modifier::empty()
                                         .weight(1.0)
                                         .test_tag("history-delete-scope-range"),
-                                    move || scope_mode.set(DeleteScopeMode::Range),
+                                    move || {
+                                        if chat.is_secret() {
+                                            revoke_everyone.set(false);
+                                        }
+                                        scope_mode.set(DeleteScopeMode::Range);
+                                    },
                                 );
                             },
                         );
                     } else {
                         Text(
-                            "Clears loaded channel/group history up to the latest message.",
+                            "Clear history through the latest message in this chat.",
                             Modifier::empty().test_tag("history-delete-channel-note"),
                             text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
                         );
@@ -332,6 +370,13 @@ pub(crate) fn HistoryCleanupDialog(
                         );
                     }
 
+                    if !show_revoke {
+                        Text(
+                            "This clears only your copy.",
+                            Modifier::empty().test_tag("history-self-only"),
+                            text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
+                        );
+                    }
                     let close_no = close_cancel.clone();
                     let close_yes = close_confirm.clone();
                     Row(
@@ -372,24 +417,7 @@ pub(crate) fn HistoryCleanupDialog(
                                     } else {
                                         HistoryDeleteAudience::SelfOnly
                                     };
-                                    if matches!(scope, HistoryDeleteScope::All)
-                                        && matches!(audience, HistoryDeleteAudience::SelfOnly)
-                                    {
-                                        services
-                                            .get()
-                                            .telegram
-                                            .dispatch(ClientCommand::ClearChatHistory(chat));
-                                    } else {
-                                        services.get().telegram.dispatch(
-                                            ClientCommand::DeleteChatHistory(
-                                                HistoryDeleteRequest {
-                                                    chat,
-                                                    scope,
-                                                    audience,
-                                                },
-                                            ),
-                                        );
-                                    }
+                                    vm.get().on_clear_history(review, scope, audience);
                                     close_yes.call();
                                 },
                             );
@@ -403,9 +431,8 @@ pub(crate) fn HistoryCleanupDialog(
 
 #[composable]
 pub(crate) fn AutoDeleteTimerDialog(
-    chat: ChatId,
-    current_ttl: i32,
-    services: Handle<AppServices>,
+    review: HistoryReview,
+    vm: Handle<ChatSettingsViewModel>,
     palette: CrangramPalette,
     on_close: Callback,
 ) {
@@ -459,7 +486,7 @@ pub(crate) fn AutoDeleteTimerDialog(
                         text_style(12.0, FontWeight::NORMAL, palette.text_secondary),
                     );
                     for &(period, label) in AUTO_DELETE_PRESETS {
-                        let active = current_ttl == period;
+                        let active = review.options.auto_delete_ttl == period;
                         let close_opt = close_row.clone();
                         PillButton(
                             if active {
@@ -481,10 +508,7 @@ pub(crate) fn AutoDeleteTimerDialog(
                                 .fill_max_width()
                                 .test_tag(format!("auto-delete-opt-{period}")),
                             move || {
-                                services
-                                    .get()
-                                    .telegram
-                                    .dispatch(ClientCommand::SetChatHistoryTtl { chat, period });
+                                vm.get().on_history_timer(review, period);
                                 close_opt.call();
                             },
                         );

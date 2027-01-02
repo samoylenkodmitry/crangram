@@ -152,13 +152,13 @@ pub(crate) fn handle_delete_history(c: &mut TelegramClient, request: HistoryDele
         return;
     }
 
-    let caps = capabilities_for(c, request.chat);
-    let audience = match request.audience {
-        HistoryDeleteAudience::Everyone if caps.can_revoke_for_everyone => {
-            HistoryDeleteAudience::Everyone
-        }
-        _ => HistoryDeleteAudience::SelfOnly,
-    };
+    let audience = request.audience;
+    if !audience_available(c, request.chat, audience) {
+        c.status_banner =
+            Some("Delete for everyone is unavailable. Review the history options again.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
 
     match request.chat {
         ChatId::Channel(cid) => {
@@ -213,6 +213,11 @@ pub(crate) fn handle_delete_history(c: &mut TelegramClient, request: HistoryDele
         }
         ChatId::Secret(_) => {}
     }
+}
+
+// A smaller audience still deletes the local copy. It needs separate consent.
+fn audience_available(c: &TelegramClient, chat: ChatId, audience: HistoryDeleteAudience) -> bool {
+    audience == HistoryDeleteAudience::SelfOnly || capabilities_for(c, chat).can_revoke_for_everyone
 }
 
 fn send_messages_delete_page(
@@ -271,6 +276,11 @@ pub(crate) fn on_messages_history_deleted(
     };
     c.sync.apply_pts(hist.pts);
     if hist.offset > 0 {
+        if !audience_available(c, chat, audience) {
+            c.status_banner = Some("History deletion stopped after a permission change. Some messages may already be gone.".into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return;
+        }
         if page + 1 < MAX_DELETE_HISTORY_PAGES {
             send_messages_delete_page(c, chat, scope, audience, max_id, page + 1);
         } else {
