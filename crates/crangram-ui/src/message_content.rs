@@ -22,10 +22,7 @@ use cranpose::{
         BasicTextWithInlineContent, CircularProgressIndicator, FlowRow, FlowSpec, InlineTextContent,
     },
 };
-use cranpose_animation::{
-    AnimationSpec, RepeatMode, StartOffset, animateColorAsState, infiniteRepeatable,
-    rememberInfiniteTransition,
-};
+use cranpose_animation::animateColorAsState;
 use cranpose_coroflow::{Handle, StateFlowCollect};
 
 use crate::{
@@ -1148,26 +1145,9 @@ fn TextSpoilerParticlesCanvas(seed: i64, dot_color: Color) {
     const FULL_CYCLE_RADIANS: f32 = 20.0 * core::f32::consts::TAU;
     const FULL_CYCLE_MS: u64 = 29_600;
 
-    if crate::motion::is_motion_reduced() {
-        Canvas(Modifier::empty().fill_max_size(), move |scope| {
-            draw_spoiler_particles(scope, seed, dot_color, 0.0);
-        });
-        return;
-    }
-
-    let transition = rememberInfiniteTransition("text spoiler particles");
-    let phase = transition.animateFloat(
-        0.0,
-        FULL_CYCLE_RADIANS,
-        infiniteRepeatable(
-            AnimationSpec::linear(FULL_CYCLE_MS),
-            RepeatMode::Restart,
-            StartOffset::default(),
-        ),
-        "spoiler shimmer phase",
-    );
+    let phase = crate::motion::rememberBeat(FULL_CYCLE_MS);
     Canvas(Modifier::empty().fill_max_size(), move |scope| {
-        draw_spoiler_particles(scope, seed, dot_color, phase.value());
+        draw_spoiler_particles(scope, seed, dot_color, phase.value() * FULL_CYCLE_RADIANS);
     });
 }
 

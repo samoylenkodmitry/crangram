@@ -488,8 +488,7 @@ pub(crate) fn VideoAttachment(
         None
     };
     let autoplay = crate::motion::local_autoplay().current();
-    let resumed = cranpose::prelude::local_lifecycle_state().current()
-        == cranpose::prelude::LifecycleState::Resumed;
+    let resumed = crate::motion::foreground();
     let preview_video = cfg!(feature = "video")
         && resumed
         && autoplay.videos

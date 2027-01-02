@@ -15,8 +15,7 @@ use crangram_voip::protocol::{CallEndReason, CallId, CallState};
 use cranpose::prelude::EdgeInsets;
 use support::{conversation, render_commands};
 
-// An endless animation runs at every frame. The slow drift of the wallpaper wakes the app for one
-// frame at a time, so one busy frame proves nothing.
+// Check the public frame queues after the screen transition.
 fn comes_to_rest(robot: &mut support::Robot) -> bool {
     (0..20).any(|_| {
         robot.advance_time(16_666_667);
@@ -45,6 +44,29 @@ fn cranpose_animates_the_call_only_while_ringing() {
     robot.find_by_text("Exchanging keys…").assert_exists();
     assert!(!robot.find_by_tag("incoming-call-pulse").exists());
     assert!(comes_to_rest(&mut robot));
+}
+
+#[test]
+fn reducing_motion_during_a_ring_keeps_the_answer_action_and_retires_the_frame_clock() {
+    let mut snap = conversation();
+    snap.active_call = Some(incoming());
+    let updates = MutableStateFlow::new(snap.clone());
+    let observer = PreviewCommands::new(|_| {}).with_snapshots(updates.as_state_flow());
+    let mut robot = render_commands(snap.clone(), observer, None);
+    robot.find_by_tag("incoming-call-pulse").assert_exists();
+
+    snap.appearance_prefs.reduce_motion = true;
+    updates.set(snap.clone());
+    robot.wait_for_motion();
+    robot.find_by_text("Accept").assert_exists();
+    assert!(!robot.find_by_tag("incoming-call-pulse").exists());
+    assert!(comes_to_rest(&mut robot));
+
+    snap.appearance_prefs.reduce_motion = false;
+    updates.set(snap);
+    robot.advance_time(0);
+    robot.find_by_tag("incoming-call-pulse").assert_exists();
+    robot.find_by_text("Accept").assert_exists();
 }
 
 #[test]

@@ -144,12 +144,13 @@ fn LiveMaterial(backdrop: Backdrop, palette: CrangramPalette) {
         tween(520, Easing::FastOutSlowInEasing),
         "wallpaper day",
     );
+    let reduced = crate::motion::local_reduced_motion().current();
     let waves = tide.clone();
     let material = move || {
         let tide = tide.clone();
         Box(
             Modifier::empty().fill_max_size().graphics_layer(move || {
-                let frame = if crate::motion::is_motion_reduced() {
+                let frame = if reduced {
                     TideFrame::still(POSE)
                 } else {
                     tide.as_ref().map(|tide| tide.frame()).unwrap_or_default()
@@ -167,7 +168,7 @@ fn LiveMaterial(backdrop: Backdrop, palette: CrangramPalette) {
             .graphics_layer(move || GraphicsLayer {
                 render_effect: waves
                     .as_ref()
-                    .filter(|_| !crate::motion::is_motion_reduced())
+                    .filter(|_| !reduced)
                     .and_then(|tide| tide.wake().effect(softness(backdrop), shore(backdrop))),
                 ..Default::default()
             }),
