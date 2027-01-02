@@ -162,6 +162,9 @@ pub(in crate::client) fn play(
     stream: crate::MediaStream,
     duration_secs: i32,
 ) {
+    if crate::client::messaging::call_owns_audio(c) {
+        return stream.fail("Finish the call before playing music.");
+    }
     if crate::client::ephemeral_media::owns_playback(c) {
         return stream.fail("Close the private note to play music.");
     }

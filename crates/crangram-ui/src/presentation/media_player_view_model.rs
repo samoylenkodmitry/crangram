@@ -68,6 +68,7 @@ pub(crate) enum AudioTransport {
     Playing,
     Paused,
     Failed(Duration),
+    Interrupted(Duration),
 }
 
 #[derive(Clone, PartialEq)]
@@ -341,6 +342,31 @@ impl MediaPlayerViewModel {
                 .await;
         });
 
+        let calls = telegram.call_audio();
+        let held = state.clone();
+        scope.launch(async move {
+            calls
+                .collect(move |reserved| {
+                    if !reserved {
+                        return;
+                    }
+                    let mut next = held.value();
+                    // Keep the queue. A pending tap must never start audio after the call.
+                    next.pending = None;
+                    next.active_round = None;
+                    next.active_video = None;
+                    next.audio_queue_open = false;
+                    if let Some(audio) = &mut next.active_audio {
+                        let at = match audio.transport {
+                            AudioTransport::Failed(at) | AudioTransport::Interrupted(at) => at,
+                            _ => audio.start_position,
+                        };
+                        audio.transport = AudioTransport::Interrupted(at);
+                    }
+                    held.set(next);
+                })
+                .await;
+        });
         let viewer = telegram.ephemeral_viewer();
         let playback = state.clone();
         scope.launch(async move {
@@ -388,6 +414,7 @@ impl MediaPlayerViewModel {
                     };
                     let mut next = pending.value();
                     if next.pending != Some(request)
+                        || updates.call_audio().value()
                         || updates
                             .ephemeral_viewer()
                             .value()
@@ -435,12 +462,18 @@ impl MediaPlayerViewModel {
     }
 
     // A transport event can arrive before the public player leaves composition.
-    fn private_playback(&self) -> bool {
-        self.telegram
-            .ephemeral_viewer()
-            .value()
-            .as_ref()
-            .is_some_and(EphemeralMediaViewer::owns_playback)
+    fn playback_reserved(&self) -> bool {
+        self.call_audio().value()
+            || self
+                .telegram
+                .ephemeral_viewer()
+                .value()
+                .as_ref()
+                .is_some_and(EphemeralMediaViewer::owns_playback)
+    }
+
+    pub(crate) fn call_audio(&self) -> StateFlow<bool> {
+        self.telegram.call_audio()
     }
 
     pub(crate) fn state(&self) -> StateFlow<MediaPlaybackState> {
@@ -471,7 +504,7 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_linked_playback(&self, chat: ChatId, message: i64, at: Duration) {
-        if self.private_playback() {
+        if self.playback_reserved() {
             return;
         }
         let page = self.telegram.messages().value();
@@ -530,7 +563,7 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_timestamp(&self, target: MediaTarget, position: Duration) {
-        if self.private_playback() {
+        if self.playback_reserved() {
             return;
         }
         if target.duration.is_some_and(|end| position >= end) {
@@ -597,7 +630,7 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_play_video(&self, req: VideoPlayRequest) {
-        if self.private_playback() {
+        if self.playback_reserved() {
             return;
         }
         if req.is_gif && !req.downloaded {
@@ -646,7 +679,7 @@ impl MediaPlayerViewModel {
         position: Option<Duration>,
         source: Option<GifSource>,
     ) {
-        if self.private_playback() {
+        if self.playback_reserved() {
             return;
         }
         let size = u64::try_from(req.size_bytes).unwrap_or_default();
@@ -715,7 +748,7 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_animation_loaded(&self, request: &MediaStream, file: Option<SharedBytes>) {
-        if self.private_playback() {
+        if self.playback_reserved() {
             return;
         }
         let mut next = self.state.value();
@@ -767,6 +800,9 @@ impl MediaPlayerViewModel {
         cursor: VideoCursor,
     ) {
         let mut next = self.state.value();
+        if self.playback_reserved() {
+            return;
+        }
         let Some(video) = next.active_video.as_mut().filter(|v| &v.stream == source) else {
             return;
         };
@@ -849,7 +885,7 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_voice(&self, chat: ChatId, message_id: i64, cue: Option<f32>) {
-        if self.private_playback() {
+        if self.playback_reserved() {
             return;
         }
         let mut current = self.state.value();
@@ -922,7 +958,7 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_play_audio(&self, req: AudioPlayRequest) {
-        if self.private_playback() {
+        if self.playback_reserved() {
             return;
         }
         let (chat, message_id) = (req.chat, req.message_id);
@@ -931,7 +967,10 @@ impl MediaPlayerViewModel {
         let active = next.active_audio.as_ref();
         if active.is_some_and(|audio| {
             audio.stream.is_of(chat, message_id)
-                && !matches!(audio.transport, AudioTransport::Failed(_))
+                && !matches!(
+                    audio.transport,
+                    AudioTransport::Failed(_) | AudioTransport::Interrupted(_)
+                )
         }) {
             next.audio_toggle_nonce = next.audio_toggle_nonce.wrapping_add(1);
             self.state.set(next);
@@ -1004,11 +1043,27 @@ impl MediaPlayerViewModel {
         }
     }
 
+    // Only the interrupted reader may supply a final position. An old player may
+    // finish disposal after the queue has changed or an account has switched.
+    #[cfg(feature = "video")]
+    pub(crate) fn on_audio_interrupted(&self, stream: &MediaStream, position: Duration) {
+        let mut next = self.state.value();
+        if let Some(active) = next.active_audio.as_mut()
+            && &active.stream == stream
+            && matches!(active.transport, AudioTransport::Interrupted(_))
+            && !position.is_zero()
+        {
+            active.transport = AudioTransport::Interrupted(position);
+            self.state.set(next);
+        }
+    }
+
     #[cfg(feature = "video")]
     pub(crate) fn on_audio_transport(&self, stream: &MediaStream, transport: AudioTransport) {
         let mut next = self.state.value();
         if let Some(active) = &mut next.active_audio
             && active.stream == *stream
+            && !matches!(active.transport, AudioTransport::Interrupted(_))
             && active.transport != transport
         {
             active.transport = transport;
@@ -1023,14 +1078,17 @@ impl MediaPlayerViewModel {
             .value()
             .active_audio
             .as_ref()
-            .is_some_and(|active| active.stream == *stream)
+            .is_some_and(|active| {
+                active.stream == *stream
+                    && !matches!(active.transport, AudioTransport::Interrupted(_))
+            })
         {
             self.on_audio_next(AudioStepTrigger::AutoEnd);
         }
     }
 
     pub(crate) fn on_audio_next(&self, trigger: AudioStepTrigger) {
-        if self.private_playback() {
+        if self.playback_reserved() {
             return;
         }
         let mut next = self.state.value();
@@ -1046,7 +1104,7 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_audio_previous(&self) {
-        if self.private_playback() {
+        if self.playback_reserved() {
             return;
         }
         let mut next = self.state.value();
@@ -1084,8 +1142,22 @@ impl MediaPlayerViewModel {
         self.state.set(next);
     }
 
+    pub(crate) fn on_resume_audio(&self, source: &MediaStream) {
+        if self
+            .state
+            .value()
+            .active_audio
+            .as_ref()
+            .is_some_and(|audio| {
+                &audio.stream == source && matches!(audio.transport, AudioTransport::Interrupted(_))
+            })
+        {
+            self.on_select_queue_track(source.chat(), source.message_id());
+        }
+    }
+
     pub(crate) fn on_select_queue_track(&self, chat: ChatId, id: i64) {
-        if self.private_playback() {
+        if self.playback_reserved() {
             return;
         }
         let mut next = self.state.value();
@@ -1111,7 +1183,9 @@ impl MediaPlayerViewModel {
                 .as_ref()
                 .is_some_and(|audio| audio.stream.is_of(chat, id))
         {
-            if let Some(replacement) = next.audio_queue.current().cloned() {
+            if !self.playback_reserved()
+                && let Some(replacement) = next.audio_queue.current().cloned()
+            {
                 self.activate_queue_track(&mut next, replacement);
                 self.state.set(next);
                 return;
@@ -1148,13 +1222,13 @@ impl MediaPlayerViewModel {
             stream: stream.clone(),
             duration_secs: track.duration_secs,
         });
-        // A failed track can be restarted in the player bar, its message or
+        // A failed or interrupted track can be restarted in the bar, its message or
         // the queue. A different file must never inherit its playhead.
         let start_position = if let Some(active) = next.active_audio.as_ref()
             && active.stream.is_of(track.chat, track.message_id)
             && active.stream.size() == stream.size()
             && active.duration_secs == track.duration_secs
-            && let AudioTransport::Failed(at) = active.transport
+            && let (AudioTransport::Failed(at) | AudioTransport::Interrupted(at)) = active.transport
             && u64::try_from(track.duration_secs).is_ok_and(|end| end == 0 || at.as_secs() < end)
         {
             at
@@ -1301,7 +1375,7 @@ impl MediaPlayerViewModel {
     }
 
     pub(crate) fn on_retry_missing_gif(&self, chat: ChatId, id: i64) {
-        if chat.is_secret() || self.private_playback() {
+        if chat.is_secret() || self.playback_reserved() {
             return;
         }
         let active = self.state.value().active_video;

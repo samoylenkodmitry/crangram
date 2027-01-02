@@ -149,5 +149,19 @@ fn absolute_voice_positions_reuse_the_sink_and_respect_decoded_length() {
     focus(&mut player, &mut bridge, AudioFocus::Gained);
     assert_eq!(player.state(), None);
     assert!(!bridge.is_playing());
+
+    // A call can acquire the same output while the note remains paused.
+    seek(&mut player, &mut bridge, 1);
+    assert!(!toggle(&mut player, &mut bridge));
+    bridge.start_playback().expect("call output");
+    let queued = bridge.push_playback(&[0.25; 960]);
+    assert!(queued > 0);
+    focus(&mut player, &mut bridge, AudioFocus::Lost);
+    focus(&mut player, &mut bridge, AudioFocus::Gained);
+    assert!(!player.is_playing());
+    player.stop(&mut bridge);
+    assert!(bridge.is_playing());
+    assert_eq!(bridge.playback_queued(), queued);
+    bridge.stop_playback();
     backend::clear_platform_output();
 }

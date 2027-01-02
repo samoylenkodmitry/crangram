@@ -832,6 +832,17 @@ pub struct GroupCallState {
 }
 
 impl GroupCallState {
+    /// An audio visit reserves its devices through connection and mute. A text-only
+    /// visit or a paused broadcast leaves the local player available.
+    #[must_use]
+    pub fn owns_audio(&self) -> bool {
+        self.audio.is_some()
+            || self
+                .broadcast
+                .as_ref()
+                .is_some_and(|p| p.intent == BroadcastIntent::Play)
+    }
+
     /// Returns the current signed visit only while this room is joined.
     #[must_use]
     pub fn joined_conference(&self) -> Option<&ConferenceChat> {

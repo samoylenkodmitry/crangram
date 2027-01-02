@@ -94,6 +94,7 @@ pub(super) fn start(
                 can_watch,
                 changing: false,
             });
+            super::messaging::interrupt_for_call(c);
         }
         Err(reason) => c.group_call.error = Some(reason),
     }

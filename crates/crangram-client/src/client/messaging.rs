@@ -660,6 +660,19 @@ pub(crate) fn handle_vote_poll(
     c.send_rpc_tracked(&req, PendingRpc::VotePoll);
 }
 
+pub(super) fn call_owns_audio(c: &TelegramClient) -> bool {
+    (c.active_call.is_some() && c.call_ended_at_ms.is_none()) || c.group_call.owns_audio()
+}
+
+pub(super) fn interrupt_for_call(c: &mut TelegramClient) {
+    super::voice_recorder::handle_pause(c);
+    if c.voice_player.state().is_some() {
+        c.voice_player.pause_for_other_audio(&mut c.audio);
+        c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::DISCUSSION));
+    }
+    super::ephemeral_media::cancel_pending_playback(c);
+}
+
 pub(super) fn handle_voice_focus(c: &mut TelegramClient, focus: AudioFocus) {
     if matches!(focus, AudioFocus::LostTransient | AudioFocus::Lost) {
         // Freeze the recording or save the preview cursor before the player drops its source.
@@ -667,7 +680,7 @@ pub(super) fn handle_voice_focus(c: &mut TelegramClient, focus: AudioFocus) {
     }
     let preview = c.voice_player.is_preview();
     let target = c.voice_player.state();
-    if !preview && target.is_none() {
+    if call_owns_audio(c) || (!preview && target.is_none()) {
         return;
     }
     // Never resume content removed while the platform owned the audio device.
@@ -698,7 +711,7 @@ pub(crate) fn handle_voice_playback(
     message_id: i64,
     position: Option<std::time::Duration>,
 ) {
-    if super::ephemeral_media::owns_playback(c) {
+    if call_owns_audio(c) || super::ephemeral_media::owns_playback(c) {
         return;
     }
     let msg_opt = super::downloads::media_message(c, chat, message_id);
@@ -746,7 +759,8 @@ pub(crate) fn handle_seek_voice_playback(
     message_id: i64,
     fraction: f32,
 ) {
-    if !super::ephemeral_media::owns_playback(c)
+    if !call_owns_audio(c)
+        && !super::ephemeral_media::owns_playback(c)
         && c.voice_player
             .seek(chat, message_id, fraction, &mut c.audio)
     {

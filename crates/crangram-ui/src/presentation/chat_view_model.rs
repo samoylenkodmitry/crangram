@@ -3029,6 +3029,10 @@ impl ChatViewModel {
         self.messages.send(AppEvent::CloseActiveChat);
     }
 
+    pub(crate) fn call_audio(&self) -> StateFlow<bool> {
+        self.telegram.call_audio()
+    }
+
     pub(crate) fn ephemeral_viewer(&self) -> StateFlow<Option<EphemeralMediaViewer>> {
         self.telegram.ephemeral_viewer()
     }

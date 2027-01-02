@@ -10,6 +10,8 @@ use std::{
     thread::{self, ThreadId},
 };
 
+#[path = "support/call.rs"]
+mod call;
 mod support;
 
 use crangram_client::{
@@ -473,6 +475,37 @@ fn an_active_voice_note_seeks_instead_of_toggling_to_pause() {
     assert!(robot.find_by_text("1:42").click());
     robot.wait_for_idle();
     assert_eq!(&*log.borrow(), &[102]);
+}
+
+#[test]
+fn a_call_cancels_a_pending_voice_seek_even_if_the_file_arrives_after_hangup() {
+    let initial = reply_to_note();
+    let server = coroflow::MutableStateFlow::new(initial.clone());
+    let log = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&log);
+    let commands = PreviewCommands::new(move |command| match command {
+        ClientCommand::DownloadDocument {
+            chat: CHAT,
+            message_id: 391,
+        } => sink.borrow_mut().push("load"),
+        ClientCommand::PlayVoiceAt { .. } | ClientCommand::ToggleVoicePlayback { .. } => {
+            sink.borrow_mut().push("play")
+        }
+        _ => {}
+    })
+    .with_snapshots(server.as_state_flow());
+    let mut robot = support::render_commands(initial.clone(), commands, None);
+    assert!(robot.find_by_text("1:42").click());
+    robot.wait_for_idle();
+    let mut ringing = initial.clone();
+    ringing.active_call = Some(call::incoming());
+    server.set(ringing);
+    robot.wait_for_idle();
+    let mut finished = initial;
+    ready_note(&mut finished);
+    server.set(finished);
+    robot.wait_for_idle();
+    assert_eq!(&*log.borrow(), &["load"]);
 }
 
 #[test]
@@ -1578,6 +1611,46 @@ mod players {
         assert!(robot.find_by_tag("document-card-45").click());
 
         assert!(stopped.get());
+    }
+
+    #[test]
+    fn a_call_disposes_music_and_offers_manual_resume_at_the_heard_position() {
+        install_players();
+        let size = FILM_BYTES + 1635;
+        let track = MessageAttachment::Audio {
+            title: "Test track".into(),
+            performer: None,
+            mime_type: "audio/mpeg".into(),
+            duration_secs: 120,
+            size_bytes: size,
+            downloaded: true,
+            downloading: false,
+        };
+        let initial = snapshot_with_message(message_with_attachment(TRACK, track), 1.0);
+        let server = coroflow::MutableStateFlow::new(initial.clone());
+        let mut robot = support::render_commands(
+            initial.clone(),
+            PreviewCommands::new(|_| {}).with_snapshots(server.as_state_flow()),
+            None,
+        );
+        assert!(robot.find_by_tag("audio-card-46").click());
+        robot.wait_for_idle();
+        let original = player_of(size).expect("initial player");
+        original.set_playback_state(PlayerState::Ready);
+        let heard = Duration::from_millis(23500);
+        original.set_progress(heard, Duration::from_secs(120));
+        robot.wait_for_idle();
+        let mut ringing = initial.clone();
+        ringing.active_call = Some(super::call::incoming());
+        server.set(ringing);
+        robot.wait_for_idle();
+        assert!(!robot.find_by_tag("global-audio-bar").exists());
+        server.set(initial);
+        robot.wait_for_idle();
+        assert!(take_stream(size).is_none());
+        assert!(robot.find_by_tag("resume-interrupted-audio").click());
+        robot.wait_for_idle();
+        assert_eq!(take_stream(size).expect("manual resume").start, heard);
     }
 
     #[test]

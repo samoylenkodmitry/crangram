@@ -2774,6 +2774,17 @@ pub struct AppSnapshot {
     pub watch_companion: crate::WatchCompanionState,
 }
 
+impl AppSnapshot {
+    /// True while call audio takes priority over message and playlist playback.
+    #[must_use]
+    pub fn call_owns_audio(&self) -> bool {
+        self.active_call
+            .as_ref()
+            .is_some_and(|call| !matches!(call.state, CallState::Idle | CallState::Ended(_)))
+            || self.group_call.owns_audio()
+    }
+}
+
 /// User actions dispatched from `crangram-ui` into `TelegramClient`.
 #[derive(Clone, Debug)]
 pub enum ClientCommand {

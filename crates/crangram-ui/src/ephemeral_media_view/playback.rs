@@ -12,8 +12,10 @@ use cranpose::{
     },
     text::FontWeight,
 };
-use cranpose_coroflow::Handle;
-use cranpose_services::{AudioRole, MediaItem, Player, PlayerState, rememberPlayerState};
+use cranpose_coroflow::{Handle, StateFlowCollect};
+use cranpose_services::{
+    AudioRole, MediaItem, Player, PlayerState, rememberIsPlaying, rememberPlayerState,
+};
 
 use crate::{
     presentation::ChatViewModel,
@@ -38,7 +40,15 @@ pub(super) fn EphemeralNote(
     let waveform = remember(|| Rc::<[f32]>::from(viewer.waveform.as_slice())).with(Rc::clone);
     let player = rememberPlayerWith(|builder| builder.with_audio_role(AudioRole::Private));
     PlayMedia(player.clone(), item, MediaPlayback::Once);
+    let call_audio = vm.get().call_audio().collectAsState().get();
     let state = rememberPlayerState(&player).value();
+    let interrupted = player.clone();
+    let playing = rememberIsPlaying(&player).value();
+    LaunchedEffect((player.id(), call_audio, state, playing), async move |_| {
+        if call_audio && interrupted.play_when_ready() {
+            interrupted.pause();
+        }
+    });
     LaunchedEffect((player.id(), state), async move |_| {
         if state == PlayerState::Ended {
             vm.get().on_finish_ephemeral_playback(chat, message_id);
@@ -147,15 +157,21 @@ pub(super) fn EphemeralNote(
                 },
             );
 
-            if state == PlayerState::Ready {
-                PauseOrResume(player.clone(), palette);
+            if call_audio {
+                Text(
+                    "Paused for call",
+                    Modifier::empty().test_tag("ephemeral-call-paused"),
+                    text_style(14.0, FontWeight::MEDIUM, palette.text_secondary),
+                );
+            } else if state == PlayerState::Ready {
+                PauseOrResume(player.clone(), palette, vm);
             }
         },
     );
 }
 
 #[composable]
-fn PauseOrResume(player: Player, palette: CrangramPalette) {
+fn PauseOrResume(player: Player, palette: CrangramPalette, vm: Handle<ChatViewModel>) {
     let control = rememberPlayPauseButtonState(&player);
     if !control.is_enabled() {
         return;
@@ -172,7 +188,7 @@ fn PauseOrResume(player: Player, palette: CrangramPalette) {
         Modifier::empty().test_tag("ephemeral-pause-resume"),
         move || {
             // The decoder can finish between the last frame and the touch.
-            if player.playback_state() == PlayerState::Ready {
+            if !vm.get().call_audio().value() && player.playback_state() == PlayerState::Ready {
                 control.on_click();
             }
         },

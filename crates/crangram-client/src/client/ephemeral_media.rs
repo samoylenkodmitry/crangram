@@ -309,6 +309,11 @@ pub(crate) fn handle_open(c: &mut TelegramClient, chat: ChatId, message_id: i64)
         return;
     };
 
+    if summary.kind != EphemeralMediaKind::Photo && super::messaging::call_owns_audio(c) {
+        c.status_banner = Some("Finish the call before opening this message.".to_owned());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
     if outgoing {
         c.status_banner = Some("You cannot reopen one-time media you sent".to_owned());
         c.mark_dirty_slices(DirtySlices::BANNER);
@@ -371,6 +376,15 @@ pub(crate) fn handle_open(c: &mut TelegramClient, chat: ChatId, message_id: i64)
     c.mark_dirty_slices(DirtySlices::MESSAGES.union(DirtySlices::EPHEMERAL_MEDIA));
 }
 
+// A transfer can finish during ringing. Cancel before recording a view or sending a read.
+pub(super) fn cancel_pending_playback(c: &mut TelegramClient) {
+    if c.active_ephemeral.as_ref().is_some_and(|session| {
+        session.viewer.loading && session.viewer.kind != EphemeralMediaKind::Photo
+    }) {
+        handle_close(c);
+    }
+}
+
 pub(super) fn owns_playback(c: &TelegramClient) -> bool {
     c.active_ephemeral
         .as_ref()
@@ -391,7 +405,11 @@ pub(crate) fn on_media_loaded(
         return DirtySlices::NONE;
     };
     // A pause and a fast unlock can both precede the interruption collector.
-    if !c.viewing(chat) || c.app_lock.visits().value().0 != loading.visit {
+    if !c.viewing(chat)
+        || c.app_lock.visits().value().0 != loading.visit
+        || (loading.viewer.kind != EphemeralMediaKind::Photo
+            && super::messaging::call_owns_audio(c))
+    {
         bytes.zeroize();
         handle_close(c);
         return DirtySlices::MESSAGES.union(DirtySlices::EPHEMERAL_MEDIA);
@@ -450,7 +468,7 @@ pub(crate) fn on_media_loaded(
         // Keep a draft, but never record the note or mix it with the draft preview.
         super::voice_recorder::handle_pause(c);
         if c.voice_player.state().is_some() {
-            c.voice_player.pause_for_private_note(&mut c.audio);
+            c.voice_player.pause_for_other_audio(&mut c.audio);
             dirty = dirty.union(DirtySlices::DISCUSSION);
         }
     }

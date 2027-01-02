@@ -2128,7 +2128,7 @@ impl VoicePlayer {
     }
 
     // A later focus gain must not restart a message underneath another player.
-    pub(crate) fn pause_for_private_note(&mut self, bridge: &mut CallAudioBridge) {
+    pub(crate) fn pause_for_other_audio(&mut self, bridge: &mut CallAudioBridge) {
         if self.is_playing() {
             self.pause(VoicePause::Manual, bridge);
         } else if self.paused == Some(VoicePause::Interruption) {
@@ -2147,7 +2147,7 @@ impl VoicePlayer {
             return Ok(());
         }
         match focus {
-            AudioFocus::Lost => self.stop(bridge),
+            AudioFocus::Lost if self.paused != Some(VoicePause::Manual) => self.stop(bridge),
             AudioFocus::LostTransient if self.is_preview() => self.stop(bridge),
             AudioFocus::LostTransient if self.is_playing() => {
                 self.pause(VoicePause::Interruption, bridge)
@@ -2376,6 +2376,10 @@ impl VoicePlayer {
     /// Stops playback immediately and clears queued samples.
     pub fn stop(&mut self, bridge: &mut CallAudioBridge) {
         if self.active.is_some() {
+            // Pausing already released this output. It can now carry a phone call.
+            if self.is_playing() {
+                bridge.stop_playback();
+            }
             self.active = None;
             self.paused = None;
             self.pcm_48k.clear();
@@ -2383,7 +2387,6 @@ impl VoicePlayer {
             self.src_cursor = 0.0;
             self.played_samples = 0;
             self.last_reported_samples = 0;
-            bridge.stop_playback();
         }
     }
 
