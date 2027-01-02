@@ -3,8 +3,9 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    OutboxStatus, ScheduleDate, ScheduleRepeat, ScheduledField, ScheduledMessage, ScheduledOutbox,
-    ScheduledRecovery, ScheduledUpload, TopicHistory, client::DraftTarget,
+    ForumTopicSummary, OutboxStatus, ScheduleDate, ScheduleRepeat, ScheduledField,
+    ScheduledMessage, ScheduledOutbox, ScheduledRecovery, ScheduledUpload, TopicHistory,
+    client::DraftTarget,
 };
 use cranpose::{
     prelude::{
@@ -47,25 +48,27 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
         chat: view.chat,
         topic_id: view.topic_id,
     };
-    let topic = if let Some(id) = target.topic_id {
-        let messages = services
-            .get()
-            .telegram
-            .messages()
-            .collectAsStateWithLifecycle()
-            .get();
-        Some(match messages.forum_topics.iter().find(|r| r.id == id) {
-            Some(row) => format!("Topic · {}", row.title),
-            None if id == TopicHistory::GENERAL => "Topic · General".into(),
-            None => "Current topic".into(),
-        })
-    } else {
-        None
-    };
+    let topics: Arc<[ForumTopicSummary]> = services
+        .get()
+        .telegram
+        .messages()
+        .collectAsStateWithLifecycle()
+        .read(|messages| {
+            if messages.source == Some(view.chat) {
+                Arc::clone(&messages.forum_topics)
+            } else {
+                Arc::default()
+            }
+        });
     key(target, move || {
+        let topics = Arc::clone(&topics);
+        let view = Arc::clone(&view);
         ViewModelStoreOwner(move || {
             let vm = viewModel(target, move |scope| {
                 OutboxViewModel::new(scope, target, services.get().telegram.clone())
+            });
+            CollectFlow(target, services.get().telegram.outbox(), move |queue| {
+                vm.get().on_queue_changed(queue.as_deref());
             });
             // Keep the chosen row visible when an editor temporarily replaces the queue.
             let list = rememberLazyListState();
@@ -110,7 +113,10 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
                     move |period| vm.get().on_repeat(period),
                 );
             } else if let Some(Selection::Edit(row)) = &selection {
-                key(row.id, || EditContent(row, &view.status, palette, vm));
+                let destination = topic_label(&topics, view.topic_id.or(row.context.topic_id));
+                key(row.id, || {
+                    EditContent(row, destination.clone(), &view.status, palette, vm)
+                });
             } else if let Some(Selection::Reschedule(row)) = &selection {
                 let initial = match row.date {
                     ScheduleDate::At(at) => Some(at),
@@ -126,13 +132,15 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
                     )
                 });
             } else {
+                let view = Arc::clone(&view);
+                let topics = Arc::clone(&topics);
                 crate::list_actions::ActionDialog(
                     crate::widgets::Callback::new(move || vm.get().on_close()),
                     move |place| {
                         Queue(
                             place,
                             Arc::clone(&view),
-                            topic.clone(),
+                            Arc::clone(&topics),
                             selection.clone(),
                             list,
                             palette,
@@ -145,16 +153,30 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
     });
 }
 
+fn topic_label(topics: &[ForumTopicSummary], id: Option<i32>) -> Option<String> {
+    let id = match id {
+        Some(id) => id,
+        None if !topics.is_empty() => TopicHistory::GENERAL,
+        None => return None,
+    };
+    Some(match topics.iter().find(|topic| topic.id == id) {
+        Some(topic) => format!("Topic · {}", topic.title),
+        None if id == TopicHistory::GENERAL => "Topic · General".into(),
+        None => "Topic title unavailable".into(),
+    })
+}
+
 #[composable]
 fn Queue(
     place: Modifier,
     view: Arc<ScheduledOutbox>,
-    topic: Option<String>,
+    topics: Arc<[ForumTopicSummary]>,
     selection: Option<Selection>,
     list: LazyListState,
     palette: CrangramPalette,
     vm: Handle<OutboxViewModel>,
 ) {
+    let topic = view.topic_id.and_then(|id| topic_label(&topics, Some(id)));
     let (reminders, premium) = vm.get().account().collectAsStateWithLifecycle().read(|me| {
         (
             view.chat.is_saved_messages(me.as_ref().map(|p| p.user_id)),
@@ -256,6 +278,7 @@ fn Queue(
                     text_style(14.0, FontWeight::MEDIUM, palette.danger_red),
                 );
             }
+            let topics = Arc::clone(&topics);
             let rows = Arc::clone(&view);
             let selected = selection.clone();
             Box(
@@ -265,6 +288,7 @@ fn Queue(
                     .clip_to_bounds(),
                 BoxSpec::new(),
                 move || {
+                    let topics = Arc::clone(&topics);
                     let keys = Arc::clone(&rows);
                     let items = Arc::clone(&rows);
                     let choice = selected.clone();
@@ -289,6 +313,7 @@ fn Queue(
                                 );
                             }
                             let keys = Arc::clone(&keys);
+                            let topics = Arc::clone(&topics);
                             let items = Arc::clone(&items);
                             let choice = choice.clone();
                             scope.items(
@@ -301,8 +326,14 @@ fn Queue(
                                         .as_ref()
                                         .filter(|s| s.message().id == row.id)
                                         .cloned();
+                                    let destination = if items.topic_id.is_none() {
+                                        topic_label(&topics, row.context.topic_id)
+                                    } else {
+                                        None
+                                    };
                                     ScheduledRow(
                                         row.clone(),
+                                        destination,
                                         items.status == OutboxStatus::Ready,
                                         (premium || row.repeat_period.is_some())
                                             && row.can_edit_repeat(),
@@ -412,8 +443,36 @@ fn InterruptedUpload(row: ScheduledUpload, palette: CrangramPalette, vm: Handle<
 }
 
 #[composable]
+fn QueueContext(id: i32, destination: Option<&str>, reply: Option<&str>, palette: CrangramPalette) {
+    if let Some(topic) = destination {
+        TextWithOptions(
+            topic.to_owned(),
+            Modifier::empty()
+                .fill_max_width()
+                .test_tag(format!("scheduled-topic-{id}")),
+            text_style(13.0, FontWeight::SEMI_BOLD, palette.accent_text),
+            single_line_options(),
+        );
+    }
+    if let Some(quote) = reply {
+        TextWithOptions(
+            quote.to_owned(),
+            Modifier::empty()
+                .fill_max_width()
+                .background(palette.accent_soft)
+                .rounded_corners(8.0)
+                .padding(8.0)
+                .test_tag(format!("scheduled-reply-{id}")),
+            text_style(13.0, FontWeight::MEDIUM, palette.accent_text),
+            single_line_options(),
+        );
+    }
+}
+
+#[composable]
 fn ScheduledRow(
     row: ScheduledMessage,
+    destination: Option<String>,
     ready: bool,
     can_repeat: bool,
     confirm: Option<Selection>,
@@ -448,6 +507,12 @@ fn ScheduledRow(
                     text_style(13.0, FontWeight::MEDIUM, palette.text_secondary),
                 );
             }
+            QueueContext(
+                row.id.0,
+                destination.as_deref(),
+                row.context.reply.as_deref(),
+                palette,
+            );
             Text(
                 row.text.to_string(),
                 Modifier::empty(),
@@ -465,9 +530,9 @@ fn ScheduledRow(
                 );
                 TextWithOptions(
                     if local.is_empty() {
-                        "Remove caption".into()
+                        "Remove caption"
                     } else {
-                        local.to_string()
+                        "Local edit saved"
                     },
                     Modifier::empty(),
                     text_style(13.0, FontWeight::NORMAL, palette.text_secondary),
@@ -642,6 +707,7 @@ fn schedule_label(date: ScheduleDate, repeat_period: Option<i32>) -> String {
 #[composable]
 fn EditContent(
     row: &ScheduledMessage,
+    destination: Option<String>,
     status: &OutboxStatus,
     palette: CrangramPalette,
     vm: Handle<OutboxViewModel>,
@@ -665,10 +731,13 @@ fn EditContent(
         ScheduledField::Caption => "Edit caption",
     };
     let (date, repeat_period) = (row.date, row.repeat_period);
+    let (id, reply) = (row.id.0, row.context.reply.clone());
     let ready = *status == OutboxStatus::Ready;
     let failed = matches!(status, OutboxStatus::Failed(_));
     let cancel = move || vm.get().on_select(None);
     PickerDialog(palette, cancel, move |panel| {
+        let destination = destination.clone();
+        let reply = reply.clone();
         Column(
             panel.padding(14.0).test_tag("scheduled-editor"),
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
@@ -683,6 +752,7 @@ fn EditContent(
                     Modifier::empty(),
                     text_style(13.0, FontWeight::MEDIUM, palette.accent_text),
                 );
+                QueueContext(id, destination.as_deref(), reply.as_deref(), palette);
                 StyledTextField(
                     field,
                     InputFieldSpec::multiline("Message", 6),

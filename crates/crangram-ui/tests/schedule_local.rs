@@ -7,7 +7,7 @@ mod support;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use crangram_client::{OutboxStatus, ScheduleDate, ScheduledAction, ScheduledId};
+use crangram_client::{OutboxStatus, ScheduleDate, ScheduledAction};
 use cranpose_services::{ClockProvider, clear_platform_clock, set_platform_clock};
 use scheduled::{queue, record, tap};
 
@@ -78,7 +78,9 @@ fn local_outbox_and_editor_roll_back_a_day_and_use_the_destination_offset() {
         .find_by_text("2029-12-31 20:30 UTC-03:30")
         .assert_exists();
     drop(robot);
-    let (mut robot, actions) = record(at(JAN_1 + 12 * HOUR));
+    let snap = at(JAN_1 + 12 * HOUR);
+    let original = scheduled::original(&snap);
+    let (mut robot, actions) = record(snap);
     pick_day(&mut robot, "16");
     robot
         .find_by_text("2030-01-16 08:30 UTC-02:30")
@@ -87,7 +89,7 @@ fn local_outbox_and_editor_roll_back_a_day_and_use_the_destination_offset() {
     assert_eq!(
         actions.borrow().as_slice(),
         [ScheduledAction::Reschedule(
-            ScheduledId(42),
+            original,
             JAN_1 + 15 * DAY + 11 * HOUR
         )]
     );
@@ -96,7 +98,9 @@ fn local_outbox_and_editor_roll_back_a_day_and_use_the_destination_offset() {
 #[test]
 fn skipped_wall_time_cannot_move_an_outbox_item() {
     let _zone = install(0, HOUR);
-    let (mut robot, actions) = record(at(JAN_1 + 2 * HOUR + HOUR / 2));
+    let snap = at(JAN_1 + 2 * HOUR + HOUR / 2);
+    let original = scheduled::original(&snap);
+    let (mut robot, actions) = record(snap);
     pick_day(&mut robot, "15");
     robot.find_by_tag("schedule-skipped").assert_exists();
     assert!(!robot.find_by_tag("schedule-apply").exists());
@@ -109,7 +113,7 @@ fn skipped_wall_time_cannot_move_an_outbox_item() {
     assert_eq!(
         actions.borrow().as_slice(),
         [ScheduledAction::Reschedule(
-            ScheduledId(42),
+            original,
             JAN_1 + 15 * DAY + HOUR + HOUR / 2
         )]
     );
@@ -120,7 +124,9 @@ fn repeated_minute_preserves_the_second_occurrence_and_allows_the_first() {
     let _zone = install(HOUR, 0);
     let later = CHANGE + HOUR / 2;
     for early in [false, true] {
-        let (mut robot, actions) = record(at(later));
+        let snap = at(later);
+        let original = scheduled::original(&snap);
+        let (mut robot, actions) = record(snap);
         tap(&mut robot, "scheduled-edit-42");
         tap(&mut robot, "schedule-next");
         robot.find_by_text("2030-01-15 02:30 UTC").assert_exists();
@@ -134,7 +140,7 @@ fn repeated_minute_preserves_the_second_occurrence_and_allows_the_first() {
         let expected = if early { later - HOUR } else { later };
         assert_eq!(
             actions.borrow().as_slice(),
-            [ScheduledAction::Reschedule(ScheduledId(42), expected)]
+            [ScheduledAction::Reschedule(original, expected)]
         );
     }
 }
@@ -142,7 +148,9 @@ fn repeated_minute_preserves_the_second_occurrence_and_allows_the_first() {
 #[test]
 fn a_zone_change_before_apply_requires_confirmation_of_the_new_offset() {
     let _zone = install(0, 0);
-    let (mut robot, actions) = record(at(JAN_1 + 12 * HOUR));
+    let snap = at(JAN_1 + 12 * HOUR);
+    let original = scheduled::original(&snap);
+    let (mut robot, actions) = record(snap);
     tap(&mut robot, "scheduled-edit-42");
     tap(&mut robot, "schedule-next");
     set_platform_clock(Arc::new(Zone {
@@ -158,10 +166,7 @@ fn a_zone_change_before_apply_requires_confirmation_of_the_new_offset() {
     tap(&mut robot, "schedule-apply");
     assert_eq!(
         actions.borrow().as_slice(),
-        [ScheduledAction::Reschedule(
-            ScheduledId(42),
-            JAN_1 + 11 * HOUR
-        )]
+        [ScheduledAction::Reschedule(original, JAN_1 + 11 * HOUR)]
     );
 }
 
@@ -172,6 +177,7 @@ fn reopening_after_a_zone_change_offers_both_instants_with_their_original_second
     for keep in [true, false] {
         let mut snap = at(initial);
         Arc::make_mut(snap.outbox.as_mut().expect("outbox")).messages[0].original_offset = Some(0);
+        let original = scheduled::original(&snap);
         let (mut robot, actions) = record(snap);
         robot
             .find_by_text("Originally 2030-01-01 23:00 UTC")
@@ -190,7 +196,7 @@ fn reopening_after_a_zone_change_offers_both_instants_with_their_original_second
         let expected = if keep { initial } else { initial - HOUR };
         assert_eq!(
             actions.borrow().as_slice(),
-            [ScheduledAction::Reschedule(ScheduledId(42), expected)]
+            [ScheduledAction::Reschedule(original, expected)]
         );
     }
 }

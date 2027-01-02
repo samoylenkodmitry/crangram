@@ -299,7 +299,7 @@ fn marking_the_whole_forum_read_clears_every_cached_topic() {
 
 #[test]
 fn scheduled_rows_and_actions_follow_the_open_topic_including_general() {
-    use crangram_client::{OutboxStatus, ScheduledAction, ScheduledId};
+    use crangram_client::{OutboxStatus, ScheduledAction};
 
     use super::forum::message;
     let mut app = forum_with(|query| {
@@ -323,9 +323,10 @@ fn scheduled_rows_and_actions_follow_the_open_topic_including_general() {
         ));
         Reply::Silence
     });
+    let mut general = None;
     for (topic_id, expected) in [
-        (Some(GROUP), vec![12]),
         (Some(GENERAL), vec![11]),
+        (Some(GROUP), vec![12]),
         (None, vec![11, 12]),
     ] {
         app.client.dispatch(ClientCommand::SelectForumTopic {
@@ -345,10 +346,13 @@ fn scheduled_rows_and_actions_follow_the_open_topic_including_general() {
             queue.messages.iter().map(|r| r.id.0).collect::<Vec<_>>(),
             expected
         );
+        if topic_id == Some(GENERAL) {
+            general = Some(queue.messages[0].clone());
+        }
         if topic_id == Some(GROUP) {
             app.client.dispatch(ClientCommand::Scheduled(
                 CHAT,
-                ScheduledAction::Delete(ScheduledId(11)),
+                ScheduledAction::Delete(general.take().expect("reviewed General message")),
             ));
             app.client.tick();
             assert_eq!(
