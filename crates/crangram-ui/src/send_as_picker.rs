@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crangram_client::{SendAsOption, SendAsState};
+use crangram_client::{ChatId, LiveStoryTarget, SendAsOption, SendAsState};
 use cranpose::{
     liquid::LiquidTheme,
     prelude::{
@@ -17,7 +17,7 @@ use cranpose_coroflow::Handle;
 
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIcon, VectorIconButtonWithModifier},
-    presentation::ChatViewModel,
+    presentation::{ChatViewModel, StoriesViewModel},
     quiet_tap::QuietTap as _,
     theme::{CrangramPalette, text_style},
     widgets::{
@@ -66,10 +66,39 @@ pub(crate) fn SendAsComposerButton(
     );
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum SendAsSurface {
+    Chat(Handle<ChatViewModel>),
+    Story(Handle<StoriesViewModel>, LiveStoryTarget),
+}
+
+impl SendAsSurface {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Chat(_) => "Send message as",
+            Self::Story(..) => "Default author for this live story",
+        }
+    }
+
+    fn reload(self, chat: ChatId) {
+        match self {
+            Self::Chat(vm) => vm.get().on_refresh_send_as(chat),
+            Self::Story(vm, target) => vm.get().on_load_authors(target),
+        }
+    }
+
+    fn select(self, chat: ChatId, peer: ChatId) {
+        match self {
+            Self::Chat(vm) => vm.get().on_select_send_as(chat, peer),
+            Self::Story(vm, target) => vm.get().on_select_author(target, peer),
+        }
+    }
+}
+
 #[composable]
 pub(crate) fn SendAsPickerDialog(
     state: SendAsState,
-    vm: Handle<ChatViewModel>,
+    surface: SendAsSurface,
     palette: CrangramPalette,
     on_close: Callback,
 ) {
@@ -108,7 +137,7 @@ pub(crate) fn SendAsPickerDialog(
                             .vertical_alignment(VerticalAlignment::CenterVertically),
                         move || {
                             TextWithOptions(
-                                "Send message as".to_owned(),
+                                surface.title().to_owned(),
                                 Modifier::empty().weight(1.0),
                                 text_style(17.0, FontWeight::SEMI_BOLD, palette.text_primary),
                                 single_line_options(),
@@ -156,7 +185,7 @@ pub(crate) fn SendAsPickerDialog(
                                     palette.surface,
                                     palette.accent_text,
                                     Modifier::empty().test_tag("send-as-retry-btn"),
-                                    move || vm.get().on_refresh_send_as(chat),
+                                    move || surface.reload(chat),
                                 );
                             },
                         );
@@ -185,7 +214,8 @@ pub(crate) fn SendAsPickerDialog(
                                     scope.items(LazyItems::new(rows.len()), move |idx| {
                                         let opt = rows[idx].clone();
                                         let is_selected = selected == Some(opt.peer);
-                                        let locked = opt.premium_required;
+                                        let locked = opt.premium_required
+                                            && matches!(surface, SendAsSurface::Chat(_));
                                         let peer_id = opt.peer;
                                         let close_cb = close_item.clone();
                                         Box(
@@ -204,9 +234,9 @@ pub(crate) fn SendAsPickerDialog(
                                                         palette.surface
                                                     })
                                                     .rounded_corners(14.0);
-                                                if !locked && !saving {
+                                                if !locked && !saving && !loading {
                                                     row_mod = row_mod.clickable(move |_: Point| {
-                                                        vm.get().on_select_send_as(chat, peer_id);
+                                                        surface.select(chat, peer_id);
                                                         close_click.call();
                                                     });
                                                 }

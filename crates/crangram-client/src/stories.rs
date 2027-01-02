@@ -309,6 +309,8 @@ pub enum LiveStoryPhase {
 /// Active live story broadcast session with audience, chat overlay, and replay state (`L939`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveStorySession {
+    /// Author choices and confirmed identity for this stream only.
+    pub authors: crate::SendAsState,
     /// Free comment limits shared with public video chats.
     pub comment_policy: crate::LiveCommentPolicy,
     /// Owning peer (`Self` user or managed channel).

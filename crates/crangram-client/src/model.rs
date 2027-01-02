@@ -5092,10 +5092,21 @@ pub enum ClientCommand {
     CloseLiveStory,
     /// Starts broadcasting a live story (`stories.startLive`, `L939`).
     StartLiveStory(crate::StartLiveStoryRequest),
+    /// Loads eligible comment authors for the visible live story.
+    LoadLiveStoryAuthors(crate::LiveStoryTarget),
+    /// Saves a sender on the selected live stream.
+    SetLiveStoryAuthor {
+        /// Story shown in the author picker.
+        target: crate::LiveStoryTarget,
+        /// Personal account or eligible channel.
+        author: ChatId,
+    },
     /// Posts a chat overlay comment during an active live story (`L939`).
     SendLiveStoryComment {
         /// Story shown when the author submitted the message.
         target: crate::LiveStoryTarget,
+        /// Confirmed sender visible when Send was pressed.
+        author: ChatId,
         /// Plain text chat overlay message.
         text: String,
     },

@@ -844,6 +844,7 @@ fn check_stream_comments(admin: bool) {
         }
         if let Ok(req) = functions::phone::SendGroupCallMessage::from_bytes(body) {
             assert_eq!(req.message.text, "Привет 🌍");
+            assert!(req.send_as.is_none());
             lock(&paid_ref).push(req.allow_paid_stars);
             let update = enums::Update::GroupCallMessage(types::UpdateGroupCallMessage {
                 call: req.call,
@@ -1085,6 +1086,40 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
                 ("group_call_message_ttl", 90.0),
             ]);
         }
+        if let Ok(req) = functions::channels::GetSendAs::from_bytes(body) {
+            assert!(req.for_live_stories && !req.for_paid_reactions);
+            assert!(matches!(req.peer, enums::InputPeer::Self_(_)));
+            return Reply::Result(
+                types::channels::SendAsPeers {
+                    peers: vec![
+                        types::SendAsPeer {
+                            premium_required: false,
+                            peer: owner(),
+                        },
+                        types::SendAsPeer {
+                            premium_required: false,
+                            peer: enums::Peer::Channel(types::PeerChannel { channel_id: 710 }),
+                        },
+                        types::SendAsPeer {
+                            premium_required: true,
+                            peer: enums::Peer::Channel(types::PeerChannel { channel_id: 711 }),
+                        },
+                    ],
+                    users: Vec::new(),
+                    chats: vec![
+                        sample_channel(710, "Live channel", false),
+                        sample_channel(711, "Premium", false),
+                    ],
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::phone::SaveDefaultSendAs::from_bytes(body) {
+            assert_eq!(req.call.to_bytes(), input_call().to_bytes());
+            return Reply::Result(
+                matches!(req.send_as, enums::InputPeer::Channel(p) if p.channel_id==710).to_bytes(),
+            );
+        }
         if let Ok(req) = functions::stories::GetPeerStories::from_bytes(body) {
             assert!(matches!(req.peer, enums::InputPeer::Self_(_)));
             let story = super::stories::broadcast_story(
@@ -1111,6 +1146,9 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
         }
         if let Ok(req) = functions::phone::SendGroupCallMessage::from_bytes(body) {
             assert_eq!(req.call.to_bytes(), input_call().to_bytes());
+            assert!(
+                matches!(req.send_as, Some(enums::InputPeer::Channel(ref p)) if p.channel_id == 710)
+            );
             assert!(req.allow_paid_stars.is_none());
             if req.message.text == "Rejected" {
                 return Reply::Error(400, "CHAT_WRITE_FORBIDDEN".into());
@@ -1120,7 +1158,7 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
                 message: types::GroupCallMessage {
                     from_admin: true,
                     id: 63,
-                    from_id: owner(),
+                    from_id: enums::Peer::Channel(types::PeerChannel { channel_id: 710 }),
                     date: now,
                     message: req.message,
                     paid_message_stars: None,
@@ -1241,8 +1279,45 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
         },
         action: LiveStoryEndAction::Discard,
     });
+    let author = ChatId::Channel(710);
+    s.client
+        .dispatch(ClientCommand::LoadLiveStoryAuthors(target));
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .stories
+            .live_story
+            .as_ref()
+            .is_some_and(|l| l.authors.peers.len() == 2 && l.authors.peers[1].peer == author)
+    }));
+    s.client
+        .dispatch(ClientCommand::SetLiveStoryAuthor { target, author });
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .stories
+            .live_story
+            .as_ref()
+            .is_some_and(|l| !l.authors.saving && l.authors.selected == Some(author))
+    }));
+    let personal = ChatId::User(super::support::ACCOUNT);
+    s.client.dispatch(ClientCommand::SetLiveStoryAuthor {
+        target,
+        author: personal,
+    });
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .stories
+            .live_story
+            .as_ref()
+            .is_some_and(|l| l.authors.error.is_some() && l.authors.selected == Some(author))
+    }));
     s.client.dispatch(ClientCommand::SendLiveStoryComment {
         target,
+        author: personal,
+        text: "Stale author".into(),
+    });
+    s.client.dispatch(ClientCommand::SendLiveStoryComment {
+        target,
+        author,
         text: "ж".repeat(17),
     });
     s.client.tick();
@@ -1256,6 +1331,7 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
     );
     s.client.dispatch(ClientCommand::SendLiveStoryComment {
         target,
+        author,
         text: "Rejected".into(),
     });
     s.client.tick();
@@ -1271,6 +1347,7 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
     }));
     s.client.dispatch(ClientCommand::SendLiveStoryComment {
         target,
+        author,
         text: "Welcome viewers!".into(),
     });
     assert!(s.tick_until(|c| {

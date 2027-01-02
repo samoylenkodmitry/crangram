@@ -1,6 +1,8 @@
 //! Telegram returns a live story's stream in its own video media.
 //! An unrelated video chat can be active at the same time.
 
+pub(in crate::client) mod authors;
+
 use crangram_tl::{
     TlDeserialize, TlFunction, TlReader,
     api::{enums, functions, types},
@@ -20,6 +22,8 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(crate) enum Request {
     Resolve(u64),
+    Authors(Target),
+    Select(Target, ChatId),
     Comment(Target, i64),
     End(Target, LiveStoryEndAction),
     Remove(Target),
@@ -100,7 +104,18 @@ pub(in crate::client) fn call_update(c: &mut TelegramClient, u: &types::UpdateGr
     }
     match &u.call {
         enums::GroupCall::GroupCall(call) if call.id == target.call.id && !call.min => {
-            live.messages_enabled = call.messages_enabled
+            live.messages_enabled = call.messages_enabled;
+            if !live.authors.saving
+                && let Some(peer) = call.default_send_as.as_ref()
+            {
+                let author = peer_to_chat_id(peer);
+                if live.authors.selected != Some(author) {
+                    live.authors.selected = Some(author);
+                    if live.authors.selected_option().is_none() && live.messages_enabled {
+                        authors::load(c, target);
+                    }
+                }
+            }
         }
         enums::GroupCall::Discarded(call) if call.id == target.call.id => {
             live.phase = Phase::Processing
@@ -108,6 +123,36 @@ pub(in crate::client) fn call_update(c: &mut TelegramClient, u: &types::UpdateGr
         _ => return,
     }
     c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(in crate::client) fn disconnected(c: &mut TelegramClient) -> bool {
+    let Some(live) = c.stories.state.live_story.as_mut() else {
+        return false;
+    };
+    if live.phase == Phase::Starting {
+        c.stories.state.live_story = None;
+        return true;
+    }
+    let mut changed = false;
+    if live.authors.loading || live.authors.saving {
+        live.authors.loading = false;
+        live.authors.saving = false;
+        live.authors.error =
+            Some("Disconnected before Telegram confirmed the comment author.".into());
+        changed = true;
+    }
+    if live.sending || matches!(live.phase, Phase::Ending | Phase::Removing) {
+        live.sending = false;
+        live.phase = match live.phase {
+            Phase::Ending => Phase::Live,
+            Phase::Removing => Phase::Processing,
+            phase => phase,
+        };
+        c.stories.state.publish_error =
+            Some("Disconnected before Telegram confirmed the live story change.".into());
+        changed = true;
+    }
+    changed
 }
 
 fn starting(c: &TelegramClient, seq: u64) -> bool {
@@ -154,7 +199,15 @@ fn current(c: &mut TelegramClient, target: Target) -> Option<&mut crate::LiveSto
         .filter(|live| live.peer == owner && live.target == Some(target))
 }
 
-pub(in crate::client) fn comment(c: &mut TelegramClient, target: Target, text: String) {
+pub(in crate::client) fn comment(
+    c: &mut TelegramClient,
+    target: Target,
+    author: ChatId,
+    text: String,
+) {
+    let Some(sender) = authors::sender(c, target, author) else {
+        return;
+    };
     let Some(live) = current(c, target) else {
         return;
     };
@@ -170,7 +223,8 @@ pub(in crate::client) fn comment(c: &mut TelegramClient, target: Target, text: S
     }
     live.sending = true;
     c.stories.state.publish_error = None;
-    let rpc = free_comment(target.call, text);
+    let mut rpc = free_comment(target.call, text);
+    rpc.send_as = Some(sender);
     send(c, &rpc, Request::Comment(target, rpc.random_id));
 }
 
@@ -196,6 +250,8 @@ pub(in crate::client) fn received(
     now_ms: u64,
 ) {
     match request {
+        Request::Authors(target) => return authors::loaded(c, target, body),
+        Request::Select(target, author) => return authors::saved(c, target, author, body),
         Request::Resolve(seq) => {
             if !starting(c, seq) {
                 return;
@@ -256,6 +312,9 @@ pub(in crate::client) fn received(
 
 pub(in crate::client) fn failed(c: &mut TelegramClient, request: Request, reason: String) {
     match request {
+        Request::Authors(target) | Request::Select(target, _) => {
+            return authors::failed(c, target, reason);
+        }
         Request::Resolve(seq) => return start_failed(c, seq, reason),
         Request::Comment(target, _) => {
             let Some(live) = current(c, target) else {

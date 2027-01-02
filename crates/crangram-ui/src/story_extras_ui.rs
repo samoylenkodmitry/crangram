@@ -382,6 +382,14 @@ pub(crate) fn LiveStoryDialog(
     palette: CrangramPalette,
 ) {
     let caption_field = remember(|| TextFieldState::new("")).with(|s| *s);
+    let choosing = rememberMutableStateOf(|| None::<crangram_client::LiveStoryTarget>);
+    let picker = state.live_story.as_ref().and_then(|live| {
+        let target = live.target?;
+        (live.phase == LiveStoryPhase::Live
+            && live.messages_enabled
+            && choosing.get() == Some(target))
+        .then(|| (target, live.authors.clone()))
+    });
     let comment_field = rememberKeyed(
         state.live_story.as_ref().and_then(|live| live.target),
         |_| TextFieldState::new(""),
@@ -547,12 +555,59 @@ pub(crate) fn LiveStoryDialog(
                                         if let Some(target) = active_target
                                             && live.messages_enabled
                                         {
+                                            let author = live.authors.selected_option();
+                                            let label = match author {
+                                                _ if live.authors.saving => {
+                                                    "Changing comment author…".to_owned()
+                                                }
+                                                Some(option) if option.peer == live.peer => {
+                                                    "Comment as myself".to_owned()
+                                                }
+                                                Some(option) => {
+                                                    format!("Comment as {}", option.title)
+                                                }
+                                                None => "Choose comment author".to_owned(),
+                                            };
+                                            PillButtonEnabled(
+                                                label,
+                                                palette.surface_elevated,
+                                                palette.accent_text,
+                                                !sending && !live.authors.saving,
+                                                Modifier::empty()
+                                                    .fill_max_width()
+                                                    .test_tag("live-story-author"),
+                                                move || {
+                                                    choosing.set(Some(target));
+                                                    vm.get().on_load_authors(target);
+                                                },
+                                            );
+                                            if let Some(reason) = live.authors.error.as_ref() {
+                                                Text(
+                                                    reason.clone(),
+                                                    Modifier::empty()
+                                                        .test_tag("live-story-author-error"),
+                                                    text_style(
+                                                        12.0,
+                                                        FontWeight::NORMAL,
+                                                        palette.danger_red,
+                                                    ),
+                                                );
+                                            }
+                                            let selected = author.map(|option| option.peer);
+                                            let blocked = sending
+                                                || live.authors.saving
+                                                || live.authors.loading
+                                                || selected.is_none();
                                             key(target, || {
                                                 crate::group_call_stream_ui::LiveCommentField(
-                                                    comment_field, policy, receipt, sending,
+                                                    comment_field, policy, receipt, blocked,
                                                     crate::group_call_stream_ui::CommentSurface::Story,
                                                     palette,
-                                                    move |draft| vm.get().on_send_live_story_comment(target,draft),
+                                                    move |draft| {
+                                                        if let Some(author) = selected {
+                                                            vm.get().on_send_live_story_comment(target,author,draft);
+                                                        }
+                                                    },
                                                 );
                                             });
                                         }
@@ -680,4 +735,12 @@ pub(crate) fn LiveStoryDialog(
             );
         });
     });
+    if let Some((target, authors)) = picker {
+        crate::send_as_picker::SendAsPickerDialog(
+            authors,
+            crate::send_as_picker::SendAsSurface::Story(vm, target),
+            palette,
+            Callback::new(move || choosing.set(None)),
+        );
+    }
 }

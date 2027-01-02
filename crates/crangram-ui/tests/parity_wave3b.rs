@@ -642,6 +642,22 @@ fn stories_viewer_renders_overlays_repost_protection_and_live_story_controls() {
         },
     };
     snap.stories.live_story = Some(LiveStorySession {
+        authors: crangram_client::SendAsState {
+            chat: ChatId::User(99),
+            peers: vec![crangram_client::SendAsOption {
+                peer: ChatId::Channel(710),
+                title: "Live channel".into(),
+                username: None,
+                subtitle: "Channel".into(),
+                premium_required: false,
+                avatar_color: 0,
+                avatar_bytes: None,
+            }],
+            selected: Some(ChatId::Channel(710)),
+            loading: false,
+            saving: false,
+            error: None,
+        },
         comment_policy: crangram_client::LiveCommentPolicy {
             characters: Some(3),
             lifetime_secs: Some(90),
@@ -675,6 +691,19 @@ fn stories_viewer_renders_overlays_repost_protection_and_live_story_controls() {
     live_robot
         .find_by_tag("live-story-comment-1")
         .assert_exists();
+    live_robot
+        .find_by_text("Comment as Live channel")
+        .assert_exists();
+    assert!(live_robot.find_by_tag("live-story-author").click());
+    live_robot.wait_for_motion();
+    live_robot.find_by_tag("send-as-dialog").assert_exists();
+    assert!(
+        live_cmds.borrow().iter().any(
+            |cmd| matches!(cmd,ClientCommand::LoadLiveStoryAuthors(actual) if *actual==target)
+        )
+    );
+    live_robot.find_by_tag("send-as-close-btn").click();
+    live_robot.wait_for_motion();
     assert!(live_robot.find_by_tag("live-story-comment-input").click());
     assert!(live_robot.shell_mut().on_paste("🌍пример"));
     live_robot.wait_for_motion();

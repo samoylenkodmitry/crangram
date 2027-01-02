@@ -315,6 +315,7 @@ pub(crate) fn handle_start_live_story(c: &mut TelegramClient, req_data: StartLiv
     let privacy_rules = encode_story_audience(c, &req_data.audience);
     c.stories.state.status_message = None;
     c.stories.state.live_story = Some(LiveStorySession {
+        authors: live::authors::initial(c, ChatId::User(owner)),
         comment_policy: c.group_call.comment_policy,
         peer: ChatId::User(owner),
         target: None,

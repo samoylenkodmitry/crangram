@@ -88,7 +88,7 @@ impl StoriesStore {
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
-    let mut changed = false;
+    let mut changed = super::story_extras::live::disconnected(c);
     if c.stories.state.tray_loading {
         c.stories.state.tray_loading = false;
         c.stories.state.tray_error = Some("Disconnected before stories loaded".to_owned());
