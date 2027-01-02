@@ -3540,6 +3540,8 @@ pub enum ClientCommand {
         /// Optional spam reporting flag.
         moderation: crate::GroupCallCommentModeration,
     },
+    /// Applies a reviewed action to the same stream and participant.
+    ModerateLiveComment(crate::LiveCommentRemoval),
     /// Fetches or rotates external RTMP stream credentials (`phone.getGroupCallStreamRtmpUrl`, `L885`).
     LoadGroupCallRtmpUrl(crate::RtmpUrlAction),
     /// Toggles local masked vs revealed visibility of the RTMP stream key (`L885`).

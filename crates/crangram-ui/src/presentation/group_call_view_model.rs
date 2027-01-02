@@ -309,6 +309,11 @@ impl GroupCallViewModel {
             });
     }
 
+    pub(crate) fn on_moderate_comment(&self, review: crangram_client::LiveCommentRemoval) {
+        self.telegram
+            .dispatch(ClientCommand::ModerateLiveComment(review));
+    }
+
     pub(crate) fn on_load_rtmp_url(&self, action: RtmpUrlAction) {
         self.telegram
             .dispatch(ClientCommand::LoadGroupCallRtmpUrl(action));

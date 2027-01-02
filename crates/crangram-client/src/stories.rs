@@ -327,6 +327,8 @@ pub struct LiveStorySession {
     pub rtmp_stream: bool,
     /// Current broadcast or recording state.
     pub phase: LiveStoryPhase,
+    /// Whether Telegram has yet to respond to a moderator action.
+    pub moderating: bool,
     /// Whether a comment is awaiting acknowledgement.
     pub sending: bool,
     /// Last confirmed comment submission in this story.

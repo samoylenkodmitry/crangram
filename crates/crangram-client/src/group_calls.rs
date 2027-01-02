@@ -237,6 +237,39 @@ impl GroupCallCommentItem {
     }
 }
 
+/// Stream which displayed a comment when moderation was requested.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LiveCommentSource {
+    /// Public video chat or broadcast.
+    Room(GroupCallRef),
+    /// The publisher's live story.
+    Story(crate::LiveStoryTarget),
+}
+
+/// Scope explicitly selected in the moderation review.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveCommentScope {
+    /// Only the reviewed comment.
+    Single,
+    /// All comments from that participant in the same stream.
+    Participant,
+}
+
+/// Review bound to the message and participant the moderator saw.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LiveCommentRemoval {
+    /// Original stream, including the story ID where applicable.
+    pub source: LiveCommentSource,
+    /// Comment that opened the review.
+    pub message_id: i32,
+    /// Original author, checked again when the request is submitted.
+    pub author: ChatId,
+    /// One message or every message from the participant.
+    pub scope: LiveCommentScope,
+    /// Whether the moderator also requested a spam report.
+    pub moderation: GroupCallCommentModeration,
+}
+
 /// Moderation scope applied when deleting live stream comments (`phone.deleteGroupCallMessages`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GroupCallCommentModeration {

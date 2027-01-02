@@ -534,23 +534,34 @@ pub(crate) fn LiveStoryDialog(
                                                 palette.text_secondary,
                                             ),
                                         );
-                                        for c in live.comments.iter().cloned() {
-                                            let cid = c.id;
-                                            let line = format!("{}: {}", c.sender_name, c.text);
-                                            key(cid, move || {
-                                                TextWithOptions(
-                                                    line.clone(),
-                                                    Modifier::empty().test_tag(format!(
-                                                        "live-story-comment-{cid}"
-                                                    )),
-                                                    text_style(
-                                                        12.0,
-                                                        FontWeight::NORMAL,
-                                                        palette.text_primary,
-                                                    ),
-                                                    single_line_options(),
+                                        if let Some(target) = live.target {
+                                            use crate::group_call_stream_ui::{
+                                                Access, LiveCommentRow, Panel,
+                                            };
+                                            for item in live.comments.iter().cloned() {
+                                                let access = if active_target.is_none()
+                                                    || !live.messages_enabled
+                                                {
+                                                    Access::Read
+                                                } else if item.sender_peer == live.peer
+                                                    || live
+                                                        .authors
+                                                        .peers
+                                                        .iter()
+                                                        .any(|p| p.peer == item.sender_peer)
+                                                {
+                                                    Access::Own
+                                                } else {
+                                                    Access::Moderate
+                                                };
+                                                LiveCommentRow(
+                                                    item,
+                                                    Panel::Story(vm, target),
+                                                    access,
+                                                    live.moderating,
+                                                    palette,
                                                 );
-                                            });
+                                            }
                                         }
                                         if let Some(target) = active_target
                                             && live.messages_enabled

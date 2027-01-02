@@ -1,5 +1,6 @@
 //! Live stream comment overlay, moderation (`L884`), and external RTMP credentials (`L885`).
 
+pub(super) mod moderation;
 pub(super) mod policy;
 
 use crangram_tl::{

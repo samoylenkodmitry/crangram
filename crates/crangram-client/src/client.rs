@@ -644,6 +644,7 @@ pub(crate) enum PendingRpc {
     StarsBalance(u64),
     AccountLimits(u64),
     LiveCommentPolicy,
+    ModerateLiveComment(crate::LiveCommentRemoval),
     StarsHistory(u64),
     StarsSubscriptions(u64),
     SubscriptionChange(i64),
@@ -3462,6 +3463,9 @@ impl TelegramClient {
                 moderation,
             } => {
                 group_call_stream::handle_delete_comments(self, call, message_ids, moderation);
+            }
+            ClientCommand::ModerateLiveComment(review) => {
+                group_call_stream::moderation::submit(self, review)
             }
             ClientCommand::LoadGroupCallRtmpUrl(action) => {
                 group_call_stream::handle_load_rtmp_url(self, action);
@@ -6744,6 +6748,9 @@ impl TelegramClient {
             PendingRpc::LiveStory(request) => {
                 story_extras::live::received(self, request, body, now_ms);
             }
+            PendingRpc::ModerateLiveComment(review) => {
+                group_call_stream::moderation::received(self, review, body, now_ms)
+            }
             PendingRpc::RoomComment { call, change } => {
                 group_call_stream::on_comment_result(self, call, change, body, now_ms);
             }
@@ -7740,6 +7747,14 @@ impl TelegramClient {
             PendingRpc::ToggleGroupCallRecord(request)
             | PendingRpc::ConfirmGroupCallRecord(request) => {
                 group_calls::recording::failed(self, request, format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::ModerateLiveComment(review) => {
+                group_call_stream::moderation::failed(
+                    self,
+                    review.source,
+                    format_rpc_error(&error),
+                );
                 return;
             }
             PendingRpc::RoomComment { call, .. } => {

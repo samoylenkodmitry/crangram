@@ -1,9 +1,9 @@
 //! Live stream comment overlay (`L884`) and external RTMP broadcaster controls (`L885`).
 
+mod moderation;
 use crangram_client::{
-    ActiveGroupCall, GroupCallCommentItem, GroupCallCommentModeration, GroupCallKind,
-    GroupCallSettingsAction, LiveCommentPolicy, RoomMessagesPolicy, RtmpKeyVisibility,
-    RtmpUrlAction,
+    ActiveGroupCall, GroupCallCommentItem, GroupCallKind, GroupCallSettingsAction,
+    LiveCommentPolicy, RoomMessagesPolicy, RtmpKeyVisibility, RtmpUrlAction,
 };
 use cranpose::{
     prelude::{
@@ -15,6 +15,7 @@ use cranpose::{
     widgets::{FlowRow, FlowSpec},
 };
 use cranpose_coroflow::Handle;
+pub(crate) use moderation::{Access, Panel};
 
 use crate::{
     presentation::GroupCallViewModel,
@@ -109,8 +110,14 @@ pub(crate) fn LiveStreamCommentsCard(
                 );
             } else {
                 for item in comments {
-                    let can_delete = can_manage || item.is_by(viewer);
-                    LiveCommentRow(item, call, can_delete, busy, vm, palette);
+                    let access = if item.is_by(viewer) {
+                        Access::Own
+                    } else if can_manage {
+                        Access::Moderate
+                    } else {
+                        Access::Read
+                    };
+                    LiveCommentRow(item, Panel::Room(vm, call), access, busy, palette);
                 }
             }
             LiveCommentField(
@@ -200,15 +207,15 @@ pub(crate) fn LiveCommentField(
 }
 
 #[composable]
-fn LiveCommentRow(
+pub(crate) fn LiveCommentRow(
     item: GroupCallCommentItem,
-    call: crangram_client::GroupCallRef,
-    can_delete: bool,
+    panel: Panel,
+    access: Access,
     busy: bool,
-    vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
 ) {
     let id = item.id;
+    let author = item.sender_peer;
     let is_paid = item.paid_stars.is_some();
     let header = match (item.from_admin, item.paid_stars) {
         (true, Some(stars)) => format!("{} · Admin · Highlight ({stars}★)", item.sender_name),
@@ -223,7 +230,7 @@ fn LiveCommentRow(
         palette.surface_elevated
     };
 
-    key(id, move || {
+    key((panel.source(), id, author, access), move || {
         let header = header.clone();
         let text = text.clone();
         Row(
@@ -232,11 +239,12 @@ fn LiveCommentRow(
                 .background(row_bg)
                 .rounded_corners(10.0)
                 .padding(8.0)
-                .test_tag(format!("group-call-comment-{id}")),
+                .test_tag(format!("{}-{id}", panel.tag())),
             RowSpec::new()
                 .horizontal_arrangement(LinearArrangement::SpacedBy(6.0))
                 .vertical_alignment(VerticalAlignment::CenterVertically),
             move || {
+                let name = header.clone();
                 let header = header.clone();
                 let text = text.clone();
                 Column(
@@ -245,7 +253,7 @@ fn LiveCommentRow(
                     move || {
                         TextWithOptions(
                             header.clone(),
-                            Modifier::empty().test_tag(format!("group-call-comment-meta-{id}")),
+                            Modifier::empty().test_tag(format!("{}-meta-{id}", panel.tag())),
                             text_style(11.0, FontWeight::SEMI_BOLD, palette.accent_text),
                             single_line_options(),
                         );
@@ -256,22 +264,7 @@ fn LiveCommentRow(
                         );
                     },
                 );
-                if can_delete {
-                    PillButtonEnabled(
-                        "Delete".to_owned(),
-                        palette.surface,
-                        palette.danger_red,
-                        !busy,
-                        Modifier::empty().test_tag(format!("group-call-comment-delete-{id}")),
-                        move || {
-                            vm.get().on_delete_comment(
-                                call,
-                                id,
-                                GroupCallCommentModeration::DeleteOnly,
-                            );
-                        },
-                    );
-                }
+                moderation::CommentActions(panel, access, id, author, name, busy, palette);
             },
         );
     });
