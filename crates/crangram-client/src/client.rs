@@ -1405,9 +1405,7 @@ pub(crate) enum PendingRpc {
     Broadcast {
         id: u64,
     },
-    SendGroupCallMessage {
-        call_id: i64,
-    },
+    LiveStory(story_extras::live::Request),
     RoomComment {
         call: crate::GroupCallRef,
         change: group_call_stream::CommentChange,
@@ -4295,11 +4293,11 @@ impl TelegramClient {
             ClientCommand::StartLiveStory(req) => {
                 story_extras::handle_start_live_story(self, req);
             }
-            ClientCommand::SendLiveStoryComment { text } => {
-                story_extras::handle_send_live_story_comment(self, text);
+            ClientCommand::SendLiveStoryComment { target, text } => {
+                story_extras::live::comment(self, target, text);
             }
-            ClientCommand::EndLiveStory(action) => {
-                story_extras::handle_end_live_story(self, action);
+            ClientCommand::EndLiveStory { target, action } => {
+                story_extras::live::end(self, target, action);
             }
             ClientCommand::PublishStory(draft) => stories::handle_publish_story(self, *draft),
             ClientCommand::PublishChannelStory { channel, draft } => {
@@ -6417,7 +6415,7 @@ impl TelegramClient {
             PendingRpc::ReportStory { seq } => stories::on_story_reported(self, seq),
             PendingRpc::SendStory { seq } => stories::on_story_published(self, seq, body, now_ms),
             PendingRpc::StartLiveStory { seq } => {
-                story_extras::on_live_story_started(self, seq, body, now_ms);
+                story_extras::live::started(self, seq, body, now_ms);
             }
             PendingRpc::CanSendStory { channel, seq } => {
                 stories::on_can_send_story(self, channel, seq, body);
@@ -6730,8 +6728,8 @@ impl TelegramClient {
             PendingRpc::Broadcast { id } => {
                 broadcast::receive(self, id, body);
             }
-            PendingRpc::SendGroupCallMessage { call_id } => {
-                group_call_stream::on_send_comment_result(self, call_id, body, now_ms);
+            PendingRpc::LiveStory(request) => {
+                story_extras::live::received(self, request, body, now_ms);
             }
             PendingRpc::RoomComment { call, change } => {
                 group_call_stream::on_comment_result(self, call, change, body, now_ms);
@@ -7750,7 +7748,6 @@ impl TelegramClient {
             | PendingRpc::ToggleGroupCallSettings { .. }
             | PendingRpc::StartScheduledGroupCall { .. }
             | PendingRpc::ToggleGroupCallStartSubscription { .. }
-            | PendingRpc::SendGroupCallMessage { .. }
             | PendingRpc::GetGroupCallRtmpUrl { .. } => {
                 if let Some(ref mut room) = self.group_call.room
                     && let Some(ref mut rtmp) = room.rtmp
@@ -7892,7 +7889,15 @@ impl TelegramClient {
             PendingRpc::ReadStories
             | PendingRpc::IncrementStoryViews
             | PendingRpc::StoryReactionCounts { .. } => return,
-            PendingRpc::SendStory { seq } | PendingRpc::StartLiveStory { seq } => {
+            PendingRpc::LiveStory(request) => {
+                story_extras::live::failed(self, request, format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::StartLiveStory { seq } => {
+                story_extras::live::start_failed(self, seq, format_rpc_error(&error));
+                return;
+            }
+            PendingRpc::SendStory { seq } => {
                 stories::on_publish_error(self, seq, &error);
                 return;
             }

@@ -32,6 +32,23 @@ fn accepts_comments(c: &TelegramClient, call: GroupCallRef) -> bool {
         })
 }
 
+pub(super) fn free_comment(
+    call: GroupCallRef,
+    text: &str,
+) -> functions::phone::SendGroupCallMessage {
+    functions::phone::SendGroupCallMessage {
+        call: input_group_call(call),
+        random_id: random_i64(),
+        message: types::TextWithEntities {
+            text: text.to_owned(),
+            entities: Vec::new(),
+        },
+        // Neither the stream nor story composer authorizes paid highlights.
+        allow_paid_stars: None,
+        send_as: None,
+    }
+}
+
 pub(crate) fn handle_send_comment(c: &mut TelegramClient, call: GroupCallRef, text: String) {
     if !accepts_comments(c, call) {
         return;
@@ -44,18 +61,7 @@ pub(crate) fn handle_send_comment(c: &mut TelegramClient, call: GroupCallRef, te
         set_error(c, "Reconnect to comment during this live stream");
         return;
     }
-    let random_id = random_i64();
-    let req = functions::phone::SendGroupCallMessage {
-        call: input_group_call(call),
-        random_id,
-        message: types::TextWithEntities {
-            text: trimmed.to_owned(),
-            entities: Vec::new(),
-        },
-        // CranGram only sends free live comments; paid Stars highlights are never authorized.
-        allow_paid_stars: None,
-        send_as: None,
-    };
+    let req = free_comment(call, trimmed);
     c.group_call.busy = true;
     c.group_call.error = None;
     c.group_call.status_message = None;
@@ -65,29 +71,11 @@ pub(crate) fn handle_send_comment(c: &mut TelegramClient, call: GroupCallRef, te
         &req,
         PendingRpc::RoomComment {
             call,
-            change: CommentChange::Sent(random_id),
+            change: CommentChange::Sent(req.random_id),
         },
     ) {
         c.group_call.busy = false;
         c.group_call.error = Some(reason);
-    }
-    c.mark_dirty_slices(DirtySlices::CALL);
-}
-
-pub(crate) fn on_send_comment_result(
-    c: &mut TelegramClient,
-    call_id: i64,
-    body: &[u8],
-    now_ms: u64,
-) {
-    c.group_call.busy = false;
-    sync::handle_updates_bytes(c, body, now_ms);
-    if c.group_call
-        .room
-        .as_ref()
-        .is_some_and(|r| r.call_ref.id == call_id)
-    {
-        c.group_call.status_message = Some("Comment sent".into());
     }
     c.mark_dirty_slices(DirtySlices::CALL);
 }
@@ -287,25 +275,47 @@ pub(crate) fn handle_set_rtmp_key_visibility(
     }
 }
 
+fn comment_list(
+    c: &mut TelegramClient,
+    call: GroupCallRef,
+) -> Option<(&mut Vec<GroupCallCommentItem>, DirtySlices)> {
+    if let Some(live) = c.stories.state.live_story.as_mut()
+        && live.target.is_some_and(|t| t.call.id == call.id)
+    {
+        if !matches!(
+            live.phase,
+            crate::LiveStoryPhase::Live | crate::LiveStoryPhase::Ending
+        ) {
+            return None;
+        }
+        return Some((&mut live.comments, DirtySlices::STORIES));
+    }
+    let room = c
+        .group_call
+        .room
+        .as_mut()
+        .filter(|room| room.call_ref.id == call.id)?;
+    Some((&mut room.comments, DirtySlices::CALL))
+}
+
 pub(crate) fn on_live_comment_update(c: &mut TelegramClient, u: &types::UpdateGroupCallMessage) {
     let Some(call_ref) = extract_input_group_call(&u.call) else {
         return;
     };
     let item = decode_group_call_comment(c, &u.message);
-    if let Some(ref mut room) = c.group_call.room
-        && room.call_ref.id == call_ref.id
-    {
-        if let Some(existing) = room.comments.iter_mut().find(|m| m.id == item.id) {
-            *existing = item;
-        } else {
-            room.comments.push(item);
-            if room.comments.len() > MAX_LIVE_COMMENTS {
-                let drop_count = room.comments.len() - MAX_LIVE_COMMENTS;
-                room.comments.drain(..drop_count);
-            }
+    let Some((list, dirty)) = comment_list(c, call_ref) else {
+        return;
+    };
+    if let Some(existing) = list.iter_mut().find(|m| m.id == item.id) {
+        *existing = item;
+    } else {
+        list.push(item);
+        if list.len() > MAX_LIVE_COMMENTS {
+            let drop_count = list.len() - MAX_LIVE_COMMENTS;
+            list.drain(..drop_count);
         }
-        c.mark_dirty_slices(DirtySlices::CALL);
     }
+    c.mark_dirty_slices(dirty);
 }
 
 pub(crate) fn on_live_comments_deleted(
@@ -315,12 +325,11 @@ pub(crate) fn on_live_comments_deleted(
     let Some(call_ref) = extract_input_group_call(&u.call) else {
         return;
     };
-    if let Some(ref mut room) = c.group_call.room
-        && room.call_ref.id == call_ref.id
-    {
-        room.comments.retain(|m| !u.messages.contains(&m.id));
-        c.mark_dirty_slices(DirtySlices::CALL);
-    }
+    let Some((list, dirty)) = comment_list(c, call_ref) else {
+        return;
+    };
+    list.retain(|m| !u.messages.contains(&m.id));
+    c.mark_dirty_slices(dirty);
 }
 
 pub(crate) fn decode_group_call_comment(

@@ -22,10 +22,10 @@ use crangram_client::{
     ConnectionStatus, DeliveryState, FeedChannelVisibility, FeedInterestCategory, FeedPostEntry,
     FeedPostFeedback, GroupCallCommentItem, GroupCallCommentModeration, GroupCallJoinMode,
     GroupCallKind, GroupCallRef, GroupCallRtmpConfig, GroupCallState, HiddenFeedChannel,
-    LivePhotoMode, LiveStoryEndAction, LiveStorySession, MessageAttachment, PeerStoriesTrayItem,
-    ResendMethod, ResendOption, RtmpKeyVisibility, RtmpUrlAction, StoriesState, StoryAudience,
-    StoryCaptionPosition, StoryEntry, StoryLinkOverlay, StoryMediaKind, StoryMusicOverlay,
-    StoryOverlays, StoryReactionOverlay, StoryRepostSource,
+    LivePhotoMode, LiveStoryEndAction, LiveStoryPhase, LiveStorySession, LiveStoryTarget,
+    MessageAttachment, PeerStoriesTrayItem, ResendMethod, ResendOption, RtmpKeyVisibility,
+    RtmpUrlAction, StoriesState, StoryAudience, StoryCaptionPosition, StoryEntry, StoryLinkOverlay,
+    StoryMediaKind, StoryMusicOverlay, StoryOverlays, StoryReactionOverlay, StoryRepostSource,
 };
 use crangram_ui::{CrangramPreview, PreviewCommands, PreviewOverlays};
 use cranpose::prelude::{CompositionLocalProvider, local_uri_handler};
@@ -634,16 +634,23 @@ fn stories_viewer_renders_overlays_repost_protection_and_live_story_controls() {
     // Live Story active session renders chat overlay and replay-save end control.
     snap.stories.viewer = None;
     snap.stories.live_story_open = true;
+    let target = LiveStoryTarget {
+        id: 77,
+        call: GroupCallRef {
+            id: 91,
+            access_hash: 42,
+        },
+    };
     snap.stories.live_story = Some(LiveStorySession {
         peer: ChatId::User(99),
-        story_id: Some(77),
-        call_ref: None,
+        target: Some(target),
         caption: "Live Demo".into(),
         audience: StoryAudience::CloseFriends,
         messages_enabled: true,
         rtmp_stream: false,
-        active: true,
-        replay_saved: false,
+        phase: LiveStoryPhase::Live,
+        sending: false,
+        sent: None,
         comments: vec![GroupCallCommentItem {
             id: 1,
             sender_peer: alice,
@@ -668,6 +675,6 @@ fn stories_viewer_renders_overlays_repost_protection_and_live_story_controls() {
     live_robot.wait_for_motion();
     assert!(live_cmds.borrow().iter().any(|c| matches!(
         c,
-        ClientCommand::EndLiveStory(LiveStoryEndAction::SaveReplay)
+        ClientCommand::EndLiveStory{target:actual,action:LiveStoryEndAction::SaveReplay} if *actual == target
     )));
 }

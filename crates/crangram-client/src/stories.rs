@@ -278,15 +278,41 @@ pub struct StartLiveStoryRequest {
     pub noforwards: bool,
 }
 
+/// Telegram identifies a live story by its story ID and its own video stream.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LiveStoryTarget {
+    /// Story ID in the publishing account.
+    pub id: i32,
+    /// Stream from the story's video media.
+    pub call: crate::GroupCallRef,
+}
+
+/// Server-confirmed state of a live story and its recording.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveStoryPhase {
+    /// Waiting for the owner's video stream.
+    Starting,
+    /// The story has a stream for messages and end actions.
+    Live,
+    /// Telegram has yet to confirm the stop request.
+    Ending,
+    /// The call ended. The recording has yet to arrive.
+    Processing,
+    /// Telegram replaced the stream with a recording.
+    Replay,
+    /// The stream ended. Telegram has yet to confirm removal.
+    Removing,
+    /// Telegram removed the story.
+    Removed,
+}
+
 /// Active live story broadcast session with audience, chat overlay, and replay state (`L939`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LiveStorySession {
     /// Owning peer (`Self` user or managed channel).
     pub peer: ChatId,
-    /// Assigned Telegram story ID once `stories.startLive` completes.
-    pub story_id: Option<i32>,
-    /// Underlying live stream call reference when provided by Telegram.
-    pub call_ref: Option<crate::GroupCallRef>,
+    /// Original story and stream. A room open in another view cannot supply these.
+    pub target: Option<LiveStoryTarget>,
     /// Live story caption.
     pub caption: String,
     /// Audience visibility rules.
@@ -295,10 +321,12 @@ pub struct LiveStorySession {
     pub messages_enabled: bool,
     /// Whether the broadcast uses RTMP ingest.
     pub rtmp_stream: bool,
-    /// Whether the broadcast is currently live.
-    pub active: bool,
-    /// Whether a replay was saved when ending the broadcast.
-    pub replay_saved: bool,
+    /// Current broadcast or recording state.
+    pub phase: LiveStoryPhase,
+    /// Whether a comment is awaiting acknowledgement.
+    pub sending: bool,
+    /// Last confirmed comment submission in this story.
+    pub sent: Option<i64>,
     /// Viewer chat overlay messages shown during the live story.
     pub comments: Vec<crate::GroupCallCommentItem>,
 }

@@ -5094,11 +5094,18 @@ pub enum ClientCommand {
     StartLiveStory(crate::StartLiveStoryRequest),
     /// Posts a chat overlay comment during an active live story (`L939`).
     SendLiveStoryComment {
+        /// Story shown when the author submitted the message.
+        target: crate::LiveStoryTarget,
         /// Plain text chat overlay message.
         text: String,
     },
     /// Ends an active live story broadcast with replay preservation or discard (`L939`).
-    EndLiveStory(crate::LiveStoryEndAction),
+    EndLiveStory {
+        /// Story shown when the broadcaster chose to end it.
+        target: crate::LiveStoryTarget,
+        /// Recording preference for this story only.
+        action: crate::LiveStoryEndAction,
+    },
     /// Uploads story media and publishes a new story (`stories.sendStory`, `B05`).
     PublishStory(Box<crate::StoryDraft>),
     /// Uploads story media and publishes a story on behalf of a broadcast channel (`G13`).

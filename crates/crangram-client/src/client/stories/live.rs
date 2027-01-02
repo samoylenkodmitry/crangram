@@ -11,6 +11,7 @@ use crate::client::notifications;
 
 pub(in crate::client) fn update(c: &mut TelegramClient, update: &types::UpdateStory) {
     let peer = peer_to_chat_id(&update.peer);
+    super::super::story_extras::live::observe(c, peer, &update.story);
     if !matches!(peer, ChatId::User(_) | ChatId::Channel(_)) {
         return;
     }
@@ -143,7 +144,7 @@ pub(in crate::client) fn restrict(c: &mut TelegramClient, peer: ChatId) {
     dismiss(c, peer, |_| true);
 }
 
-pub(super) fn remove(c: &mut TelegramClient, peer: ChatId, id: i32) {
+pub(in crate::client) fn remove(c: &mut TelegramClient, peer: ChatId, id: i32) {
     let state = &mut c.stories.state;
     if let Some(row) = state.peers.iter_mut().find(|p| p.peer == peer)
         && let Some(index) = row.stories.iter().position(|s| s.id == id)

@@ -172,13 +172,22 @@ impl StoriesViewModel {
             .dispatch(ClientCommand::StartLiveStory(request));
     }
 
-    pub(crate) fn on_send_live_story_comment(&self, text: String) {
+    pub(crate) fn on_send_live_story_comment(
+        &self,
+        target: crangram_client::LiveStoryTarget,
+        text: String,
+    ) {
         self.telegram
-            .dispatch(ClientCommand::SendLiveStoryComment { text });
+            .dispatch(ClientCommand::SendLiveStoryComment { target, text });
     }
 
-    pub(crate) fn on_end_live_story(&self, action: LiveStoryEndAction) {
-        self.telegram.dispatch(ClientCommand::EndLiveStory(action));
+    pub(crate) fn on_end_live_story(
+        &self,
+        target: crangram_client::LiveStoryTarget,
+        action: LiveStoryEndAction,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::EndLiveStory { target, action });
     }
 
     pub(crate) fn on_open_channel_feed(&self) {

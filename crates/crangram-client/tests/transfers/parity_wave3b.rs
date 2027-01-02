@@ -17,10 +17,11 @@ use crangram_client::{
     AuthStage, ChannelFeedAvailability, ChannelFeedDensity, ChannelFeedTab, ChatId, ClientCommand,
     CodeDelivery, DEFAULT_STORY_PERIOD_SECS, EditedMediaRequest, FeedChannelVisibility,
     FeedPostFeedback, GroupCallCommentModeration, GroupCallKind, GroupCallRef, LivePhotoMode,
-    LiveStoryEndAction, MediaEditSpec, MessageAttachment, RgbaImage, RtmpKeyVisibility,
-    RtmpUrlAction, SendDeliveryMode, SharedBytes, StartLiveStoryRequest, StoryAudience,
-    StoryCaptionPosition, StoryDraft, StoryEditDraft, StoryLinkOverlay, StoryMusicOverlay,
-    StoryOverlays, StoryReactionOverlay, StoryRepostSource, client::DraftTarget, encode_png,
+    LiveStoryEndAction, LiveStoryPhase, LiveStoryTarget, MediaEditSpec, MessageAttachment,
+    RgbaImage, RtmpKeyVisibility, RtmpUrlAction, SendDeliveryMode, SharedBytes,
+    StartLiveStoryRequest, StoryAudience, StoryCaptionPosition, StoryDraft, StoryEditDraft,
+    StoryLinkOverlay, StoryMusicOverlay, StoryOverlays, StoryReactionOverlay, StoryRepostSource,
+    client::DraftTarget, encode_png,
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
@@ -31,8 +32,12 @@ use cranpose_services::unix_time_secs;
 use super::support::{CHAT, Reply, SignedIn, blobs::lock};
 
 fn empty_updates(date: i32) -> Vec<u8> {
+    server_updates(date, Vec::new())
+}
+
+fn server_updates(date: i32, updates: Vec<enums::Update>) -> Vec<u8> {
     enums::Updates::Updates(Box::new(types::Updates {
-        updates: vec![],
+        updates,
         users: vec![],
         chats: vec![],
         date,
@@ -169,6 +174,33 @@ fn external_verification_cancels_code_and_supports_qr_and_resend_fallback() {
     );
 }
 
+fn video_media(now: i32) -> enums::MessageMedia {
+    let doc = enums::Document::Document(Box::new(types::Document {
+        id: 77_001,
+        access_hash: 88_002,
+        file_reference: vec![9, 8, 7],
+        date: now,
+        mime_type: "video/mp4".into(),
+        size: 32,
+        thumbs: None,
+        video_thumbs: None,
+        dc_id: 2,
+        attributes: vec![],
+    }));
+    enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
+        nopremium: false,
+        spoiler: false,
+        video: true,
+        round: false,
+        voice: false,
+        document: Some(doc),
+        alt_documents: None,
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+    }))
+}
+
 #[test]
 fn live_photo_uploads_companion_clip_and_decodes_received_live_media() {
     let clip = super::media_editor::synthetic_multi_keyframe_mp4(8, 500, 64, 48);
@@ -214,33 +246,7 @@ fn live_photo_uploads_companion_clip_and_decodes_received_live_media() {
                     && (video.duration - expected_duration).abs() < f64::EPSILON && video.nosound
             )));
             up_ref.fetch_add(1, Ordering::SeqCst);
-            let doc = enums::Document::Document(Box::new(types::Document {
-                id: 77_001,
-                access_hash: 88_002,
-                file_reference: vec![9, 8, 7],
-                date: now,
-                mime_type: "video/mp4".into(),
-                size: 32,
-                thumbs: None,
-                video_thumbs: None,
-                dc_id: 2,
-                attributes: vec![],
-            }));
-            return Reply::Result(
-                enums::MessageMedia::Document(Box::new(types::MessageMediaDocument {
-                    nopremium: false,
-                    spoiler: false,
-                    video: true,
-                    round: false,
-                    voice: false,
-                    document: Some(doc),
-                    alt_documents: None,
-                    video_cover: None,
-                    video_timestamp: None,
-                    ttl_seconds: None,
-                }))
-                .to_bytes(),
-            );
+            return Reply::Result(video_media(now).to_bytes());
         }
         if let Ok(req) = functions::messages::SendMedia::from_bytes(body) {
             if let enums::InputMedia::UploadedPhoto(p) = req.media {
@@ -1012,6 +1018,24 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
     let music_ref = Arc::clone(&sent_music_present);
     let fwd_ref = Arc::clone(&sent_fwd_story);
     let live_ref = Arc::clone(&live_started_free);
+    let target = LiveStoryTarget {
+        id: 77,
+        call: GroupCallRef {
+            id: 91,
+            access_hash: 42,
+        },
+    };
+    let input_call = move || {
+        enums::InputGroupCall::InputGroupCall(types::InputGroupCall {
+            id: target.call.id,
+            access_hash: target.call.access_hash,
+        })
+    };
+    let owner = || {
+        enums::Peer::User(types::PeerUser {
+            user_id: super::support::ACCOUNT,
+        })
+    };
     let now = unix_time_secs() as i32;
 
     let mut s = SignedIn::new(move |body| {
@@ -1032,6 +1056,53 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
         }
         if let Ok(req) = functions::stories::StartLive::from_bytes(body) {
             live_ref.store(req.send_paid_messages_stars.is_none(), Ordering::SeqCst);
+            return Reply::Result(empty_updates(now));
+        }
+        if let Ok(req) = functions::stories::GetPeerStories::from_bytes(body) {
+            assert!(matches!(req.peer, enums::InputPeer::Self_(_)));
+            let story = super::stories::broadcast_story(
+                target.id,
+                now,
+                types::MessageMediaVideoStream {
+                    rtmp_stream: false,
+                    call: input_call(),
+                }
+                .into(),
+            );
+            return Reply::Result(
+                types::stories::PeerStories {
+                    stories: types::PeerStories {
+                        peer: owner(),
+                        max_read_id: None,
+                        stories: vec![story],
+                    },
+                    chats: Vec::new(),
+                    users: Vec::new(),
+                }
+                .to_bytes(),
+            );
+        }
+        if let Ok(req) = functions::phone::SendGroupCallMessage::from_bytes(body) {
+            assert_eq!(req.call.to_bytes(), input_call().to_bytes());
+            assert!(req.allow_paid_stars.is_none());
+            if req.message.text == "Rejected" {
+                return Reply::Error(400, "CHAT_WRITE_FORBIDDEN".into());
+            }
+            let update = enums::Update::GroupCallMessage(types::UpdateGroupCallMessage {
+                call: req.call,
+                message: types::GroupCallMessage {
+                    from_admin: true,
+                    id: 63,
+                    from_id: owner(),
+                    date: now,
+                    message: req.message,
+                    paid_message_stars: None,
+                },
+            });
+            return Reply::Result(server_updates(now, vec![update]));
+        }
+        if let Ok(req) = functions::phone::DiscardGroupCall::from_bytes(body) {
+            assert_eq!(req.call.to_bytes(), input_call().to_bytes());
             return Reply::Result(empty_updates(now));
         }
         Reply::Silence
@@ -1130,9 +1201,31 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
                 .stories
                 .live_story
                 .as_ref()
-                .is_some_and(|l| l.active)
+                .is_some_and(|l| l.phase == LiveStoryPhase::Live && l.target == Some(target))
+    }));
+    s.client.dispatch(ClientCommand::EndLiveStory {
+        target: LiveStoryTarget {
+            id: target.id - 1,
+            ..target
+        },
+        action: LiveStoryEndAction::Discard,
+    });
+    s.client.dispatch(ClientCommand::SendLiveStoryComment {
+        target,
+        text: "Rejected".into(),
+    });
+    assert!(s.tick_until(|c| {
+        let state = &c.snapshot_ref().stories;
+        state.publish_error.is_some()
+            && state.live_story.as_ref().is_some_and(|live| {
+                live.phase == LiveStoryPhase::Live
+                    && live.comments.is_empty()
+                    && !live.sending
+                    && live.sent.is_none()
+            })
     }));
     s.client.dispatch(ClientCommand::SendLiveStoryComment {
+        target,
         text: "Welcome viewers!".into(),
     });
     assert!(s.tick_until(|c| {
@@ -1140,16 +1233,53 @@ fn story_overlays_repost_restrictions_and_live_story_broadcast_work_end_to_end()
             .stories
             .live_story
             .as_ref()
-            .is_some_and(|l| l.comments.len() == 1 && l.comments[0].text == "Welcome viewers!")
+            .is_some_and(|l| {
+                l.sent.is_some()
+                    && l.comments.len() == 1
+                    && l.comments[0].id == 63
+                    && l.comments[0].text == "Welcome viewers!"
+            })
     }));
-    s.client
-        .dispatch(ClientCommand::EndLiveStory(LiveStoryEndAction::SaveReplay));
+    s.client.dispatch(ClientCommand::EndLiveStory {
+        target,
+        action: LiveStoryEndAction::SaveReplay,
+    });
     assert!(s.tick_until(|c| {
         c.snapshot_ref()
             .stories
             .live_story
             .as_ref()
-            .is_some_and(|l| !l.active && l.replay_saved)
+            .is_some_and(|l| l.phase == LiveStoryPhase::Processing)
+    }));
+
+    let recording = |id| {
+        server_updates(
+            now,
+            vec![
+                types::UpdateStory {
+                    peer: owner(),
+                    story: super::stories::broadcast_story(id, now, video_media(now)),
+                }
+                .into(),
+            ],
+        )
+    };
+    s.deliver(recording(target.id + 1));
+    assert!(
+        s.client
+            .snapshot_ref()
+            .stories
+            .live_story
+            .as_ref()
+            .is_some_and(|live| live.phase == LiveStoryPhase::Processing)
+    );
+    s.deliver(recording(target.id));
+    assert!(s.tick_until(|c| {
+        c.snapshot_ref()
+            .stories
+            .live_story
+            .as_ref()
+            .is_some_and(|live| live.phase == LiveStoryPhase::Replay)
     }));
 
     // Verify StoryEditDraft carries overlays cleanly.

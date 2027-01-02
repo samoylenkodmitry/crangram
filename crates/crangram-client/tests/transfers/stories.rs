@@ -88,6 +88,16 @@ fn sample_user(id: i64, first: &str, self_user: bool) -> enums::User {
     }))
 }
 
+pub(super) fn broadcast_story(id: i32, now: i32, media: enums::MessageMedia) -> enums::StoryItem {
+    let mut story = sample_story(id, "Broadcast", true, true);
+    if let enums::StoryItem::StoryItem(row) = &mut story {
+        row.date = now;
+        row.expire_date = now + DEFAULT_STORY_PERIOD_SECS;
+        *row.media = media;
+    }
+    story
+}
+
 fn sample_story(id: i32, caption: &str, out: bool, pinned: bool) -> enums::StoryItem {
     enums::StoryItem::StoryItem(Box::new(types::StoryItem {
         pinned,
