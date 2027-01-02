@@ -76,6 +76,7 @@ pub(crate) fn handle_open_moderation(c: &mut TelegramClient, chat: ChatId) {
     if matches!(chat, ChatId::User(_) | ChatId::Secret(_)) {
         return;
     }
+    c.moderation_antispam_generation = c.moderation_antispam_generation.wrapping_add(1);
     c.moderation_user_cache.clear();
     c.group_moderation = GroupModerationState {
         chat: Some(chat),
@@ -253,6 +254,7 @@ pub(crate) fn on_moderation_full_result(c: &mut TelegramClient, chat: ChatId, bo
     match resp.full_chat {
         enums::ChatFull::ChannelFull(full) => {
             super::slow_mode::observe(c, chat, &full);
+            super::antispam::observe(c, chat, full.antispam.into());
             c.group_moderation.slow_mode_seconds = full.slowmode_seconds.unwrap_or(0).max(0);
             c.group_moderation.guard_bot_id = full.guard_bot_id;
             c.group_moderation.guard_bot_name = full
@@ -565,7 +567,7 @@ pub(crate) fn handle_edit_admin_role(
     rights: AdminPermissions,
     raw_rank: String,
 ) {
-    if !require_admin_permission(c, chat) {
+    if !require_admin_permission(c, chat) || !require_mutable_admin(c, user_id) {
         return;
     }
     if c.session.user_id == Some(user_id) {
@@ -1004,6 +1006,14 @@ fn require_ban_permission(c: &mut TelegramClient, chat: ChatId) -> bool {
     true
 }
 
+fn require_mutable_admin(c: &mut TelegramClient, user_id: i64) -> bool {
+    if c.group_moderation.antispam_user_id == Some(user_id) {
+        set_error(c, "Telegram manages the anti-spam bot");
+        return false;
+    }
+    true
+}
+
 fn require_admin_permission(c: &mut TelegramClient, chat: ChatId) -> bool {
     if !require_mutation_target(c, chat) {
         return false;
@@ -1049,6 +1059,9 @@ pub(crate) fn handle_transfer_ownership(
     departure: OwnershipTransferDeparture,
 ) {
     if !require_mutation_target(c, chat) {
+        return;
+    }
+    if !require_mutable_admin(c, user_id) {
         return;
     }
     if !c.group_moderation.is_creator {
@@ -1100,6 +1113,19 @@ pub(crate) fn on_transfer_password_result(
     pending: TransferOwnershipPending,
     body: &[u8],
 ) {
+    // The bot identity or a change of owner can arrive during the password request.
+    if c.group_moderation.chat != Some(pending.chat)
+        || !c.group_moderation.loaded
+        || !c.group_moderation.is_creator
+        || c.group_moderation.antispam_user_id == Some(pending.user_id)
+    {
+        fail_mutation(
+            c,
+            pending.chat,
+            "Review the group and administrator before transferring ownership".into(),
+        );
+        return;
+    }
     let Ok(pwd) = types::account::Password::from_bytes(body) else {
         fail_mutation(
             c,

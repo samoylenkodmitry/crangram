@@ -9,7 +9,9 @@ use crangram_tl::{
     api::{enums, functions, types},
 };
 
-use super::{PendingRpc, TelegramClient, format_rpc_error, sync, tracked_rpc};
+use super::{
+    PendingRpc, TelegramClient, antispam::AntiSpamSetting, format_rpc_error, sync, tracked_rpc,
+};
 use crate::{
     AdminLogActor, AdminLogCategory, AdminLogEntry, AdminLogFilter, AdminLogState, ChatId,
     DirtySlices,
@@ -21,12 +23,6 @@ const ADMIN_LOG_PAGE_LIMIT: i32 = 50;
 pub(crate) enum AdminLogPageMode {
     Replace,
     Append,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum AntiSpamSetting {
-    Disabled,
-    Enabled,
 }
 
 #[derive(Clone, Debug)]
@@ -126,14 +122,8 @@ pub(crate) fn handle_open_or_filter(
         Some(resolved)
     };
 
-    // Optional policy metadata must not hold up the log if it is unavailable.
     if !is_broadcast && antispam_user_id.is_none() {
-        let _ = tracked_rpc(
-            &mut c.link,
-            &mut c.pending_rpcs,
-            &functions::help::GetAppConfig { hash: 0 },
-            PendingRpc::AdminLogConfig { chat, generation },
-        );
+        super::antispam::load(c, super::antispam::Request::Log { chat, generation });
     }
     let mut first_error: Option<String> = None;
     if switching_chat
@@ -257,34 +247,6 @@ pub(crate) fn handle_load_more(c: &mut TelegramClient, chat: ChatId) {
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
-pub(super) fn on_config_result(c: &mut TelegramClient, chat: ChatId, generation: u64, body: &[u8]) {
-    use enums::{JsonValue, help::AppConfig};
-    if generation != c.admin_log_load_gen || c.admin_log.chat != Some(chat) {
-        return;
-    }
-    let Ok(AppConfig::AppConfig(config)) = AppConfig::from_bytes(body) else {
-        return;
-    };
-    let JsonValue::JsonObject(object) = config.config else {
-        return;
-    };
-    let mut ids = object
-        .value
-        .iter()
-        .filter(|field| field.key == "telegram_antispam_user_id");
-    if let Some(types::JsonObjectValue {
-        value: JsonValue::JsonString(id),
-        ..
-    }) = ids.next()
-        && ids.next().is_none()
-    {
-        c.admin_log.antispam_user_id = id.value.parse::<i64>().ok().filter(|id| *id > 0);
-    }
-    c.admin_log.antispam_group_size_min =
-        crate::account_limits::quota(&object.value, "telegram_antispam_group_size_min");
-    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
-}
-
 pub(crate) fn on_full_result(c: &mut TelegramClient, chat: ChatId, generation: u64, body: &[u8]) {
     if generation != c.admin_log_load_gen || c.admin_log.chat != Some(chat) {
         return;
@@ -302,6 +264,7 @@ pub(crate) fn on_full_result(c: &mut TelegramClient, chat: ChatId, generation: u
     sync::ingest_users_chats(c, &resp.users, &resp.chats);
 
     if let enums::ChatFull::ChannelFull(full) = resp.full_chat {
+        super::antispam::observe(c, chat, full.antispam.into());
         c.admin_log.antispam_enabled = full.antispam;
         c.admin_log.member_count = full.participants_count.or(c.admin_log.member_count);
     }
@@ -426,8 +389,9 @@ pub(crate) fn on_toggle_antispam_result(
         return;
     }
     sync::handle_updates_bytes(c, body, now_ms);
+    let enabled = setting == AntiSpamSetting::Enabled;
+    super::antispam::observe(c, chat, setting);
     if c.admin_log.chat == Some(chat) {
-        let enabled = setting == AntiSpamSetting::Enabled;
         c.admin_log.antispam_enabled = enabled;
         c.admin_log.error = None;
         c.admin_log.status_message = Some(if enabled {

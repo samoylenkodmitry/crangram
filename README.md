@@ -70,8 +70,8 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 
 | Status | Behaviors | Evidence |
 | --- | ---: | --- |
-| Tested | 625 | A public offline test covers the action. The label describes coverage in source. It does not confirm a run on the latest commit. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
-| Partial | 43 | CranGram implements part of the workflow. The row names the remaining check. |
+| Tested | 623 | A public offline test covers the action. The label describes coverage in source. It does not confirm a run on the latest commit. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
+| Partial | 45 | CranGram implements part of the workflow. The row names the remaining check. |
 | Device | 45 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 36 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
 | In v0.1.20 | 47 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
@@ -860,7 +860,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Control forwarding and saving | Tested | Changing protection updates open messages and discussions. | [Client](crates/crangram-client/tests/transfers/chat_settings.rs) |
 | Search, invite and remove members | Tested | The member panel checks permissions and loads more results. | [UI](crates/crangram-ui/tests/member_actions.rs) |
 | Edit default permissions and slow mode | Partial | The panel prevents changes before settings load. The [composer](crates/crangram-ui/src/message_view.rs) shows the account’s [next permitted send time](https://core.telegram.org/constructor/channelFull) and keeps Schedule available. A [slow mode rejection](https://core.telegram.org/method/messages.sendMessage) sets a [group deadline](crates/crangram-client/src/client/slow_mode.rs) across topics. CranGram keeps the next draft and enables immediate sending at expiry. Check exemptions and delivery on a device. | [UI](crates/crangram-ui/tests/group_moderation.rs) |
-| Edit administrators and custom titles | Tested | The client submits changes to administrator rights and ranks. | [Client](crates/crangram-client/tests/transfers/group_moderation.rs) |
+| Edit administrators and custom titles | Tested | The client submits changes to administrator rights and ranks. Active [Telegram Anti-Spam](https://core.telegram.org/api/config#telegram-antispam-user-id) appears once as a read-only administrator. Its row leaves server page offsets unchanged. | [Client](crates/crangram-client/tests/transfers/group_moderation.rs) |
 | Respect administrator hierarchy | Tested | The open panel applies new chat rights. Loss of permission cancels pending confirmations. The client blocks changes to owners and protected administrators from the member list. | [UI](crates/crangram-ui/tests/group_moderation.rs) · [Client](crates/crangram-client/tests/transfers/group_moderation.rs) |
 | Review restrictions and bans | Tested | The client pages lists and updates restrictions. | [Client](crates/crangram-client/tests/transfers/group_moderation.rs) |
 | Give members custom tags | Tested | Supports both administrator member tags and self-assigned group tags (`messages.editChatParticipantRank`) when group default permissions allow editing own rank. | [Client](crates/crangram-client/tests/transfers/parity_wave2.rs) · [UI](crates/crangram-ui/tests/parity_wave2.rs) |

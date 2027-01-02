@@ -378,6 +378,9 @@ pub struct GroupModerationState {
     pub self_rank: String,
     /// Default member permissions (`messages.editChatDefaultBannedRights`).
     pub default_restrictions: MemberRestrictions,
+    /// Telegram's native anti-spam administrator when enabled. This extra row does not
+    /// count toward the participant offset on the server.
+    pub antispam_user_id: Option<i64>,
     /// Loaded administrators and creator.
     pub admins: Vec<AdminMemberEntry>,
     /// Whether more administrators exist on Telegram.
@@ -403,6 +406,7 @@ impl GroupModerationState {
     #[must_use]
     pub fn can_target_member(&self, user_id: i64) -> bool {
         self.self_user_id != Some(user_id)
+            && self.antispam_user_id != Some(user_id)
             && !self
                 .admins
                 .iter()

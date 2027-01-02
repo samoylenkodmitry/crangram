@@ -212,6 +212,17 @@ fn moderation_loads_paginates_edits_defaults_slowmode_admins_restrictions_bans_a
                 .to_bytes(),
             );
         }
+        if crangram_tl::api::functions::help::GetAppConfig::from_bytes(data).is_ok() {
+            let config = enums::JsonValue::JsonObject(types::JsonObject {
+                value: vec![types::JsonObjectValue {
+                    key: "telegram_antispam_user_id".into(),
+                    value: enums::JsonValue::JsonString(types::JsonString {
+                        value: "6000000010".into(),
+                    }),
+                }],
+            });
+            return Reply::Result(types::help::AppConfig { hash: 1, config }.to_bytes());
+        }
         if GetFullChannel::from_bytes(data).is_ok() {
             return Reply::Result(
                 types::messages::ChatFull {
@@ -225,7 +236,7 @@ fn moderation_loads_paginates_edits_defaults_slowmode_admins_restrictions_bans_a
                         can_view_stats: false,
                         blocked: false,
                         can_delete_channel: true,
-                        antispam: false,
+                        antispam: true,
                         participants_hidden: false,
                         translations_disabled: false,
                         stories_pinned_available: false,
@@ -307,6 +318,10 @@ fn moderation_loads_paginates_edits_defaults_slowmode_admins_restrictions_bans_a
         if let Ok(req) = GetParticipants::from_bytes(data) {
             match req.filter {
                 enums::ChannelParticipantsFilter::ChannelParticipantsAdmins(_) => {
+                    assert!(
+                        matches!(req.offset, 0 | 1),
+                        "the bot must not move the cursor"
+                    );
                     let (participants, users) = if req.offset == 0 {
                         (
                             vec![enums::ChannelParticipant::Admin(Box::new(
@@ -474,7 +489,11 @@ fn moderation_loads_paginates_edits_defaults_slowmode_admins_restrictions_bans_a
     app.client
         .dispatch(ClientCommand::OpenGroupModeration(group));
     app.client.tick();
-    assert!(app.tick_until(|c| c.snapshot_ref().group_moderation.loaded));
+    let bot = 6_000_000_010;
+    assert!(app.tick_until(|c| {
+        let state = &c.snapshot_ref().group_moderation;
+        state.loaded && state.antispam_user_id == Some(bot)
+    }));
     let state = app.client.snapshot_ref().group_moderation.clone();
     assert_eq!(state.slow_mode_seconds, 30);
     assert_eq!(
@@ -485,6 +504,20 @@ fn moderation_loads_paginates_edits_defaults_slowmode_admins_restrictions_bans_a
     assert!(state.has_more_admins);
     assert_eq!(state.restricted.len(), 1);
     assert_eq!(state.banned.len(), 1);
+
+    assert!(!state.can_target_member(bot));
+    app.client.dispatch(ClientCommand::EditAdminRole {
+        chat: group,
+        user_id: bot,
+        rights: AdminPermissions::default(),
+        rank: String::new(),
+    });
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().group_moderation.error.as_deref(),
+        Some("Telegram manages the anti-spam bot")
+    );
+    assert!(lock(&admin_calls).is_empty());
 
     // 3. Paginate admins to page 2.
     app.client

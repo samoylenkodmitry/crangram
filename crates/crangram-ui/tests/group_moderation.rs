@@ -72,6 +72,7 @@ fn moderation_modal_guards_unloaded_and_dispatches_permissions_slowmode_admins_a
         chat: Some(group),
         loaded: true,
         slow_mode_seconds: 30,
+        antispam_user_id: Some(602),
         can_ban_users: true,
         can_add_admins: true,
         can_manage_ranks: true,
@@ -135,6 +136,8 @@ fn moderation_modal_guards_unloaded_and_dispatches_permissions_slowmode_admins_a
     // Switch to Admins tab: save title, confirm demote, load more.
     assert!(robot.find_by_tag("mod-tab-admins").click());
     robot.wait_for_motion();
+    robot.find_by_tag("mod-native-antispam-602").assert_exists();
+    assert!(!robot.find_by_tag("mod-admin-demote-602").exists());
     assert!(robot.find_by_tag("mod-admin-save-title-301").click());
     robot.wait_for_motion();
     assert!(commands.borrow().iter().any(|cmd| matches!(
@@ -287,6 +290,20 @@ fn losing_admin_rights_cancels_the_open_demotion_even_if_rights_return() {
         assert!(!robot.find_by_tag("mod-admin-demote-confirm-303").exists());
         robot.find_by_tag("mod-admin-demote-303").assert_exists();
     }
+    // Telegram may include the native account on a participant page too.
+    assert!(robot.find_by_tag("mod-admin-demote-303").click());
+    robot.wait_for_motion();
+    let mut identified = snap.clone();
+    identified.group_moderation.antispam_user_id = Some(303);
+    updates.set(identified);
+    robot.wait_for_motion();
+    robot.find_by_tag("mod-native-antispam-303").assert_exists();
+    assert!(!robot.find_by_tag("mod-admin-303").exists());
+    updates.set(snap);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("mod-native-antispam-303").exists());
+    assert!(!robot.find_by_tag("mod-admin-demote-confirm-303").exists());
+    robot.find_by_tag("mod-admin-demote-303").assert_exists();
 }
 
 #[test]
