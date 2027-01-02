@@ -77,7 +77,7 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
                 .selection()
                 .collectAsStateWithLifecycle()
                 .get()
-                .filter(|s| view.messages.contains(s.message()));
+                .filter(|s| s.current(&view).is_some());
             let retiming = vm
                 .get()
                 .retiming()
@@ -112,11 +112,14 @@ pub(crate) fn ScheduledSlot(services: Handle<AppServices>, palette: CrangramPale
                     move || vm.get().on_select(None),
                     move |period| vm.get().on_repeat(period),
                 );
-            } else if let Some(Selection::Edit(row)) = &selection {
-                let destination = topic_label(&topics, view.topic_id.or(row.context.topic_id));
-                key(row.id, || {
-                    EditContent(row, destination.clone(), &view.status, palette, vm)
-                });
+            } else if let Some(edit @ Selection::Edit(row)) = &selection {
+                if let Some(current) = edit.current(&view) {
+                    let destination =
+                        topic_label(&topics, view.topic_id.or(current.context.topic_id));
+                    key(row.id, || {
+                        EditContent(row, current, destination, &view.status, palette, vm)
+                    });
+                }
             } else if let Some(Selection::Reschedule(row)) = &selection {
                 let initial = match row.date {
                     ScheduleDate::At(at) => Some(at),
@@ -707,6 +710,7 @@ fn schedule_label(date: ScheduleDate, repeat_period: Option<i32>) -> String {
 #[composable]
 fn EditContent(
     row: &ScheduledMessage,
+    current: &ScheduledMessage,
     destination: Option<String>,
     status: &OutboxStatus,
     palette: CrangramPalette,
@@ -723,21 +727,28 @@ fn EditContent(
     let field = remember(|| TextFieldState::new(initial)).with(|s| *s);
     let valid = rememberMutableStateOf(|| false);
     let content = body.clone();
-    CollectFlow(field, snapshotFlow(move || field.text()), move |text| {
-        valid.set(content.accepts(&text));
-    });
+    CollectFlow(
+        (field, Arc::clone(&body.text)),
+        snapshotFlow(move || field.text()),
+        move |text| {
+            vm.get().on_editor_input(&text);
+            valid.set(content.accepts(&text));
+        },
+    );
     let title = match body.field {
         ScheduledField::Text => "Edit scheduled text",
         ScheduledField::Caption => "Edit caption",
     };
-    let (date, repeat_period) = (row.date, row.repeat_period);
-    let (id, reply) = (row.id.0, row.context.reply.clone());
+    let (date, repeat_period) = (current.date, current.repeat_period);
+    let (id, reply) = (current.id.0, current.context.reply.clone());
+    let replacement = (row != current).then(|| current.clone());
     let ready = *status == OutboxStatus::Ready;
     let failed = matches!(status, OutboxStatus::Failed(_));
     let cancel = move || vm.get().on_select(None);
     PickerDialog(palette, cancel, move |panel| {
         let destination = destination.clone();
         let reply = reply.clone();
+        let replacement = replacement.clone();
         Column(
             panel.padding(14.0).test_tag("scheduled-editor"),
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.0)),
@@ -753,6 +764,27 @@ fn EditContent(
                     text_style(13.0, FontWeight::MEDIUM, palette.accent_text),
                 );
                 QueueContext(id, destination.as_deref(), reply.as_deref(), palette);
+                if let Some(latest) = &replacement {
+                    Text(
+                        "This message changed on Telegram",
+                        Modifier::empty()
+                            .live_region(cranpose::LiveRegionMode::Assertive)
+                            .test_tag("scheduled-edit-conflict"),
+                        text_style(14.0, FontWeight::SEMI_BOLD, palette.accent_text),
+                    );
+                    Text(
+                        latest.text.to_string(),
+                        Modifier::empty()
+                            .fill_max_width()
+                            .test_tag("scheduled-server-text"),
+                        text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
+                    );
+                    Text(
+                        "Your edit",
+                        Modifier::empty(),
+                        text_style(13.0, FontWeight::SEMI_BOLD, palette.text_primary),
+                    );
+                }
                 StyledTextField(
                     field,
                     InputFieldSpec::multiline("Message", 6),
@@ -780,9 +812,12 @@ fn EditContent(
                         ),
                     );
                 }
-                Row(
+                let updated = replacement.clone();
+                FlowRow(
                     Modifier::empty().fill_max_width(),
-                    RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+                    FlowSpec::new()
+                        .main_axis_spacing(8.0)
+                        .cross_axis_spacing(8.0),
                     move || {
                         PillButton(
                             "Cancel".into(),
@@ -798,6 +833,15 @@ fn EditContent(
                                 palette.accent_text,
                                 Modifier::empty().test_tag("scheduled-refresh"),
                                 move || vm.get().on_refresh(),
+                            );
+                        } else if let Some(latest) = updated.clone() {
+                            PillButtonEnabled(
+                                "Keep my edit".into(),
+                                palette.accent_soft,
+                                palette.accent_text,
+                                ready,
+                                Modifier::empty().test_tag("scheduled-review"),
+                                move || vm.get().on_review(&latest),
                             );
                         } else {
                             PillButtonEnabled(
