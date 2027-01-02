@@ -2,12 +2,14 @@
 // camera service (`rememberCameraFrames`, `rememberCameraLenses`, `start_camera`)
 // and pure-Rust H.264 and Opus muxing.
 
+mod trim;
+
 use std::{cell::RefCell, time::Duration};
 
 use coroflow::{Dispatchers, with_context};
 use crangram_client::{
     ROUND_VIDEO_EDGE_PX,
-    camera_capture::{RoundVideoCapture, encode_round_video_with_audio},
+    camera_capture::{RoundVideoCapture, encode_round_video_selection},
     model::ChatId,
 };
 use cranpose::{
@@ -76,6 +78,8 @@ pub(crate) fn RoundVideoRecorderBar(
     let cam_state = rememberCameraState().get();
     let lenses_state = rememberCameraLenses().get();
     let paused = rememberMutableStateOf(|| false);
+    let selection = rememberMutableStateOf(|| None::<trim::Cut>);
+    let started_segment = rememberMutableStateOf(|| false);
     let pending = rememberMutableStateOf(|| None);
     let request = pending.get();
     let is_encoding = request.is_some();
@@ -125,6 +129,7 @@ pub(crate) fn RoundVideoRecorderBar(
     let capturing = !interrupted && !paused.get() && !is_encoding && !cancelled.get();
     let owns_camera = rememberMutableStateOf(|| false);
     DisposableEffect(capturing, move |_| {
+        started_segment.set(false);
         let started_here = capturing && !camera_state().is_active() && {
             select_default_front_lens();
             start_camera().is_ok()
@@ -155,7 +160,7 @@ pub(crate) fn RoundVideoRecorderBar(
     // the microphone. Disposing this effect also covers navigation and lock.
     let recording_sound = capturing
         && owns_camera.get()
-        && has_frames.get()
+        && started_segment.get()
         && cam_state.is_running()
         && mic_enabled.get()
         && permission == MicrophonePermission::Granted;
@@ -203,6 +208,7 @@ pub(crate) fn RoundVideoRecorderBar(
                 paused.set(true);
                 return;
             }
+            started_segment.set(note.has_frames());
             has_frames.set(note.has_frames());
             elapsed_secs.set(u32::try_from(note.elapsed().as_secs()).unwrap_or(MAX_ROUND_SECS));
             if note.elapsed() >= RoundVideoCapture::LIMIT {
@@ -214,9 +220,10 @@ pub(crate) fn RoundVideoRecorderBar(
     let send_visits = vm.get().foreground_visits();
     let close_after_send = on_close.clone();
     LaunchedEffect(is_encoding, move |_| async move {
-        let Some((visit, destination)) = request else {
+        let Some((visit, destination, cut)) = request else {
             return;
         };
+        let trim::Cut { first, end, .. } = cut;
         let (frames, sound) = {
             let recording = captured.get();
             let mut note = recording.borrow_mut();
@@ -224,7 +231,7 @@ pub(crate) fn RoundVideoRecorderBar(
             (note.snapshot(), note.audio_snapshot())
         };
         let outcome = with_context(&Dispatchers::default_pool(), async move {
-            encode_round_video_with_audio(&frames, ROUND_VIDEO_EDGE_PX, &sound)
+            encode_round_video_selection(&frames, ROUND_VIDEO_EDGE_PX, &sound, first..end)
         })
         .await;
         if cancelled.get_non_reactive() {
@@ -275,7 +282,13 @@ pub(crate) fn RoundVideoRecorderBar(
         LensFacing::Back => "Back",
         LensFacing::External => "External",
     };
-    let preview_bmp = preview.get().map(|(_, bmp)| bmp);
+    let cut = selection.get();
+    let preview_bmp = if let Some(cut) = cut {
+        trim::TrimPreview(captured, cut)
+    } else {
+        preview.get().map(|(_, bmp)| bmp)
+    };
+    let trimmed = cut.and_then(|cut| cut.duration(&captured.get().borrow()));
     let progress = (elapsed_secs.get() as f32 / MAX_ROUND_SECS as f32).clamp(0.0, 1.0);
     let is_paused = paused.get() || interrupted;
     let can_flip = has_multiple_lenses && capturing && owns_camera.get();
@@ -313,6 +326,8 @@ pub(crate) fn RoundVideoRecorderBar(
                             Text(
                                 if is_encoding {
                                     "Encoding video note…".to_owned()
+                                } else if let Some(duration) = trimmed {
+                                    format!("Selected · {:.1}s", duration.as_secs_f32())
                                 } else if is_paused {
                                     format!("Paused · {}", format_duration(elapsed_secs.get()))
                                 } else {
@@ -382,40 +397,56 @@ pub(crate) fn RoundVideoRecorderBar(
                 },
             );
 
+            if is_paused && foreground && !private_note && !is_encoding {
+                trim::TrimControls(captured, selection, palette);
+            }
             Row(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new()
                     .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
                     .vertical_alignment(VerticalAlignment::CenterVertically),
                 move || {
-                    PillButtonEnabled(
-                        format!("Flip ({lens_label})"),
-                        palette.surface,
-                        palette.text_primary,
-                        can_flip,
-                        Modifier::empty().test_tag("round-video-flip-camera-btn"),
-                        move || {
-                            let _ = cycle_camera_lens();
-                        },
-                    );
-                    PillButtonEnabled(
-                        if is_paused { "Resume" } else { "Pause" }.to_owned(),
-                        palette.surface,
-                        palette.text_primary,
-                        !is_encoding
-                            && foreground
-                            && !private_note
-                            && elapsed_secs.get() < MAX_ROUND_SECS,
-                        Modifier::empty().test_tag("round-video-pause-btn"),
-                        move || {
-                            if is_paused {
-                                current_visit.set(generation);
-                                captured.get().borrow_mut().resume();
-                                error_msg.set(None);
-                            }
-                            paused.set(!is_paused);
-                        },
-                    );
+                    if !is_paused && has_multiple_lenses {
+                        PillButtonEnabled(
+                            format!("Flip ({lens_label})"),
+                            palette.surface,
+                            palette.text_primary,
+                            can_flip,
+                            Modifier::empty().test_tag("round-video-flip-camera-btn"),
+                            move || {
+                                let _ = cycle_camera_lens();
+                            },
+                        );
+                    }
+                    if cut.is_some() {
+                        PillButtonEnabled(
+                            "Reset trim".to_owned(),
+                            palette.surface,
+                            palette.text_primary,
+                            !is_encoding,
+                            Modifier::empty().test_tag("round-trim-reset"),
+                            move || selection.set(None),
+                        );
+                    } else {
+                        PillButtonEnabled(
+                            if is_paused { "Resume" } else { "Pause" }.to_owned(),
+                            palette.surface,
+                            palette.text_primary,
+                            !is_encoding
+                                && foreground
+                                && !private_note
+                                && elapsed_secs.get() < MAX_ROUND_SECS,
+                            Modifier::empty().test_tag("round-video-pause-btn"),
+                            move || {
+                                if is_paused {
+                                    current_visit.set(generation);
+                                    captured.get().borrow_mut().resume();
+                                    error_msg.set(None);
+                                }
+                                paused.set(!is_paused);
+                            },
+                        );
+                    }
                     PillButtonEnabled(
                         if is_encoding {
                             "Encoding…"
@@ -436,8 +467,11 @@ pub(crate) fn RoundVideoRecorderBar(
                                 return;
                             }
                             if let Some(destination) = vm.get().round_video_destination(chat_id) {
+                                let selected = selection.get_non_reactive().unwrap_or_else(|| {
+                                    trim::Cut::full(captured.get().borrow().frame_count())
+                                });
                                 paused.set(true);
-                                pending.set(Some((generation, destination)));
+                                pending.set(Some((generation, destination, selected)));
                             }
                         },
                     );

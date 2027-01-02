@@ -18,7 +18,7 @@ use crate::{
 };
 
 #[derive(Clone, Copy)]
-enum TrimEdge {
+pub(crate) enum TrimEdge {
     Start,
     End,
 }
@@ -32,34 +32,62 @@ fn TrimRow(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
 ) {
-    let (name, tag, value, min, max) = match edge {
-        TrimEdge::Start => (
-            "Start",
-            "voice-trim-start",
-            start,
-            0.0,
-            (end - MIN_VOICE_TRIM_SPAN).max(0.0),
-        ),
-        TrimEdge::End => (
-            "End",
-            "voice-trim-end",
-            end,
-            (start + MIN_VOICE_TRIM_SPAN).min(1.0),
-            1.0,
-        ),
+    let tick = Duration::from_millis(100);
+    let spec = NoteTrimSpec {
+        start,
+        end,
+        min_span: MIN_VOICE_TRIM_SPAN,
+        step: tick.as_secs_f32() / duration.max(tick).as_secs_f32(),
+        step_label: "by 0.1 seconds",
+        kind: "voice note",
+        tags: ("voice-trim-start", "voice-trim-end"),
     };
-    let adjust = move |next: f32| {
-        let next = next.clamp(min, max);
-        match edge {
+    NoteTrimRow(
+        edge,
+        spec,
+        palette,
+        move |position| duration.mul_f32(position),
+        move |next| match edge {
             TrimEdge::Start => vm.get().on_set_voice_recording_trim(next, end),
             TrimEdge::End => vm.get().on_set_voice_recording_trim(start, next),
-        }
+        },
+    );
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct NoteTrimSpec {
+    pub(crate) start: f32,
+    pub(crate) end: f32,
+    pub(crate) min_span: f32,
+    pub(crate) step: f32,
+    pub(crate) step_label: &'static str,
+    pub(crate) kind: &'static str,
+    pub(crate) tags: (&'static str, &'static str),
+}
+
+#[composable]
+pub(crate) fn NoteTrimRow(
+    edge: TrimEdge,
+    spec: NoteTrimSpec,
+    palette: CrangramPalette,
+    time: impl Fn(f32) -> Duration + Copy + 'static,
+    commit: impl Fn(f32) + Copy + 'static,
+) {
+    let NoteTrimSpec {
+        start,
+        end,
+        min_span,
+        step,
+        step_label,
+        kind,
+        tags,
+    } = spec;
+    let (name, tag, value, min, max) = match edge {
+        TrimEdge::Start => ("Start", tags.0, start, 0.0, (end - min_span).max(0.0)),
+        TrimEdge::End => ("End", tags.1, end, (start + min_span).min(1.0), 1.0),
     };
+    let adjust = move |next: f32| commit(next.clamp(min, max));
     const THUMB: f32 = 14.0;
-    let seconds = duration.as_secs_f32();
-    // One nudge equals the least significant digit in the time label.
-    let tick = Duration::from_millis(100);
-    let step = tick.as_secs_f32() / duration.max(tick).as_secs_f32();
     Row(
         Modifier::empty().fill_max_width(),
         RowSpec::new()
@@ -73,7 +101,7 @@ fn TrimRow(
                 value > min,
                 Modifier::empty()
                     .test_tag(format!("{tag}-minus"))
-                    .content_description(format!("Move {name} earlier by 0.1 seconds")),
+                    .content_description(format!("Move {name} earlier {step_label}")),
                 move || adjust(value - step),
             );
             VoiceSlider(
@@ -81,14 +109,14 @@ fn TrimRow(
                     .weight(1.0)
                     .height(44.0)
                     .test_tag(tag)
-                    .content_description(format!("{name} of voice note")),
+                    .content_description(format!("{name} of {kind}")),
                 value,
                 (min, max),
                 SliderSpec::new().thumb_extent(THUMB).rotary_step(step),
                 adjust,
                 move |position| {
                     Text(
-                        format!("{name} {:.1}s", seconds * position),
+                        format!("{name} {:.1}s", time(position).as_secs_f32()),
                         Modifier::empty(),
                         text_style(12.0, FontWeight::MEDIUM, palette.text_primary),
                     );
@@ -133,7 +161,7 @@ fn TrimRow(
                 value < max,
                 Modifier::empty()
                     .test_tag(format!("{tag}-plus"))
-                    .content_description(format!("Move {name} later by 0.1 seconds")),
+                    .content_description(format!("Move {name} later {step_label}")),
                 move || adjust(value + step),
             );
         },

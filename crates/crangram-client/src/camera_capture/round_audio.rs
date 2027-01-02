@@ -18,7 +18,7 @@ pub(super) struct MicrophoneTrack {
     segment_start: Option<usize>,
 }
 
-fn sample_at(time: Duration) -> usize {
+pub(super) fn sample_at(time: Duration) -> usize {
     let bounded = time.min(RoundVideoCapture::LIMIT);
     (bounded.as_micros() * u128::from(OPUS_SAMPLE_RATE) / 1_000_000) as usize
 }

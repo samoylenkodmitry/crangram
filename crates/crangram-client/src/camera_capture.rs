@@ -12,7 +12,7 @@ use crangram_voip::tgcalls::BaselineH264Encoder;
 use mp4_track::{
     AvcConfig, Codec, FourCc, Mp4Writer, SampleInput, TrackConfig, TrackKind, WriterConfig,
 };
-pub use round_video::RoundVideoCapture;
+pub use round_video::{RoundVideoCapture, encode_round_video_selection};
 use thiserror::Error;
 
 use crate::media_editor::{RgbaImage, encode_png};
@@ -141,14 +141,8 @@ pub fn encode_round_video_with_audio(
     edge_px: u32,
     microphone: &[f32],
 ) -> Result<EncodedCameraVideo, CameraCaptureError> {
-    let aligned_edge = (edge_px.clamp(64, 384) / 16) * 16;
-    encode_h264_mp4(
-        frames,
-        aligned_edge,
-        aligned_edge,
-        Some(RoundVideoCapture::LIMIT),
-        microphone,
-    )
+    let count = frames.len().min(MAX_CAPTURED_VIDEO_FRAMES);
+    encode_round_video_selection(&frames[..count], edge_px, microphone, 0..count)
 }
 
 /// Encodes captured camera frames into an H.264 MP4 suitable for live or
@@ -279,7 +273,7 @@ fn encode_h264_mp4(
     frames: &[CapturedRgbaFrame],
     target_w: u32,
     target_h: u32,
-    limit: Option<std::time::Duration>,
+    note_duration: Option<std::time::Duration>,
     microphone: &[f32],
 ) -> Result<EncodedCameraVideo, CameraCaptureError> {
     if frames.is_empty() {
@@ -293,7 +287,7 @@ fn encode_h264_mp4(
     let mut samples: Vec<(Vec<u8>, u32, bool)> = Vec::with_capacity(capped.len());
 
     // The last frame has no successor. Repeat the last observed interval.
-    let mut previous_step_ms = 100u64;
+    let mut previous_step_ms = RoundVideoCapture::INITIAL_INTERVAL.as_millis() as u64;
     let mut total_ms = 0u64;
 
     for (idx, frame) in capped.iter().enumerate() {
@@ -334,21 +328,22 @@ fn encode_h264_mp4(
         if avcc_sample.is_empty() {
             continue;
         }
-        let mut step_ms = capped
+        let next_step = capped
             .get(idx + 1)
             .map(|next| next.timestamp_ms.saturating_sub(frame.timestamp_ms))
-            .filter(|&delta| delta > 0)
-            .unwrap_or(previous_step_ms)
-            .clamp(16, 2_000);
-        if let Some(limit) = limit {
-            let remaining = u64::try_from(limit.as_millis())
+            .filter(|&delta| delta > 0);
+        let step_ms = if let Some(duration) = note_duration {
+            let remaining = u64::try_from(duration.as_millis())
                 .unwrap_or(u64::MAX)
                 .saturating_sub(total_ms);
             if remaining == 0 {
                 break;
             }
-            step_ms = step_ms.min(remaining);
-        }
+            // The first omitted frame defines the exact end of a trimmed note.
+            next_step.unwrap_or(remaining).min(remaining)
+        } else {
+            next_step.unwrap_or(previous_step_ms).clamp(16, 2_000)
+        };
         previous_step_ms = step_ms;
         total_ms = total_ms.saturating_add(step_ms);
         let dur_ticks = u32::try_from((step_ms * u64::from(VIDEO_TIMESCALE)) / 1_000)
