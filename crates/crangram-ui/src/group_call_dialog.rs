@@ -336,6 +336,25 @@ fn CreateRoomBody(
     );
 }
 
+// Only a receipt for an outstanding edit may clear the composer. Replacing
+// the draft with the same text still advances its revision.
+#[composable]
+pub(crate) fn rememberCommentSubmission(field: TextFieldState, receipt: Option<i64>) -> Callback {
+    let pending = rememberMutableStateOf(|| None::<(Option<i64>, u64)>);
+    cranpose::LaunchedEffect(receipt, async move |_| {
+        if let Some((before, revision)) = pending.get_non_reactive()
+            && before != receipt
+            && receipt.is_some()
+        {
+            if field.text_revision() == revision {
+                field.edit(cranpose::TextFieldBuffer::clear);
+            }
+            pending.set(None);
+        }
+    });
+    Callback::new(move || pending.set(Some((receipt, field.text_revision()))))
+}
+
 #[composable]
 fn ActiveRoomBody(
     room: ActiveGroupCall,
@@ -911,7 +930,19 @@ fn ActiveRoomBody(
 
     // Live stream comments overlay (L884) and external RTMP broadcaster card (L885).
     if !is_conference {
-        crate::group_call_stream_ui::LiveStreamCommentsCard(room.clone(), busy, vm, palette);
+        let receipt = state
+            .comment_sent
+            .filter(|(call, _)| *call == call_ref)
+            .map(|(_, id)| id);
+        cranpose::prelude::key(call_ref, || {
+            crate::group_call_stream_ui::LiveStreamCommentsCard(
+                room.clone(),
+                receipt,
+                busy,
+                vm,
+                palette,
+            );
+        });
         crate::group_call_stream_ui::ExternalRtmpBroadcastCard(room, busy, vm, palette);
     }
 }

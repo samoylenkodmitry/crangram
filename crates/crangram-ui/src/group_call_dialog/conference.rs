@@ -6,7 +6,6 @@ use crangram_client::{
     rich_text::{ComposeSyntax, preview_text},
 };
 use cranpose::{
-    LaunchedEffect, TextFieldBuffer,
     prelude::{
         ImeAction, LinearArrangement, Modifier, Row, RowSpec, Text, TextFieldState,
         VerticalAlignment, composable, key, remember, rememberMutableStateOf,
@@ -186,19 +185,7 @@ fn Composer(
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
 ) {
-    // A replacement draft can have the same text as the sent one.
-    let pending = rememberMutableStateOf(|| None::<(Option<i64>, u64)>);
-    let sent = chat.sent;
-    LaunchedEffect(sent, async move |_| {
-        if let Some((before, revision)) = pending.get_non_reactive()
-            && before != sent
-        {
-            if field.text_revision() == revision {
-                field.edit(TextFieldBuffer::clear);
-            }
-            pending.set(None);
-        }
-    });
+    let submitted = super::rememberCommentSubmission(field, chat.sent);
     let visit = chat.visit;
     let sending = chat.sending;
     let ready = !sending && !busy && chat.emojis.is_some();
@@ -208,7 +195,7 @@ fn Composer(
         if !ready || draft.trim().is_empty() {
             return;
         }
-        pending.set(Some((sent, field.text_revision())));
+        submitted.call();
         vm.get().on_send_conference_text(visit, draft);
     });
     ComposerFormatStrip(

@@ -1408,9 +1408,9 @@ pub(crate) enum PendingRpc {
     SendGroupCallMessage {
         call_id: i64,
     },
-    DeleteGroupCallMessages {
-        call_id: i64,
-        message_ids: Vec<i32>,
+    RoomComment {
+        call: crate::GroupCallRef,
+        change: group_call_stream::CommentChange,
     },
     GetGroupCallRtmpUrl {
         call_id: Option<i64>,
@@ -3454,14 +3454,15 @@ impl TelegramClient {
             ClientCommand::SeekGroupCallReplay(ts) => {
                 group_calls::handle_seek_replay(self, ts);
             }
-            ClientCommand::SendGroupCallComment { text } => {
-                group_call_stream::handle_send_comment(self, text);
+            ClientCommand::SendGroupCallComment { call, text } => {
+                group_call_stream::handle_send_comment(self, call, text);
             }
             ClientCommand::DeleteGroupCallComments {
+                call,
                 message_ids,
                 moderation,
             } => {
-                group_call_stream::handle_delete_comments(self, message_ids, moderation);
+                group_call_stream::handle_delete_comments(self, call, message_ids, moderation);
             }
             ClientCommand::LoadGroupCallRtmpUrl(action) => {
                 group_call_stream::handle_load_rtmp_url(self, action);
@@ -6732,17 +6733,8 @@ impl TelegramClient {
             PendingRpc::SendGroupCallMessage { call_id } => {
                 group_call_stream::on_send_comment_result(self, call_id, body, now_ms);
             }
-            PendingRpc::DeleteGroupCallMessages {
-                call_id,
-                message_ids,
-            } => {
-                group_call_stream::on_delete_comments_result(
-                    self,
-                    call_id,
-                    &message_ids,
-                    body,
-                    now_ms,
-                );
+            PendingRpc::RoomComment { call, change } => {
+                group_call_stream::on_comment_result(self, call, change, body, now_ms);
             }
             PendingRpc::GetGroupCallRtmpUrl { call_id, action } => {
                 group_call_stream::on_load_rtmp_url_result(self, call_id, action, body);
@@ -7738,6 +7730,17 @@ impl TelegramClient {
                 group_calls::recording::failed(self, request, format_rpc_error(&error));
                 return;
             }
+            PendingRpc::RoomComment { call, .. } => {
+                if self
+                    .group_call
+                    .room
+                    .as_ref()
+                    .is_some_and(|room| room.call_ref == call)
+                {
+                    group_calls::on_group_call_error(self, &error);
+                }
+                return;
+            }
             PendingRpc::CreateGroupCall { .. }
             | PendingRpc::LeaveGroupCall { .. }
             | PendingRpc::DiscardGroupCall { .. }
@@ -7748,7 +7751,6 @@ impl TelegramClient {
             | PendingRpc::StartScheduledGroupCall { .. }
             | PendingRpc::ToggleGroupCallStartSubscription { .. }
             | PendingRpc::SendGroupCallMessage { .. }
-            | PendingRpc::DeleteGroupCallMessages { .. }
             | PendingRpc::GetGroupCallRtmpUrl { .. } => {
                 if let Some(ref mut room) = self.group_call.room
                     && let Some(ref mut rtmp) = room.rtmp

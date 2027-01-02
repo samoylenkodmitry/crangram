@@ -2,7 +2,7 @@
 
 use crangram_tl::{
     TlDeserialize,
-    api::{functions, types},
+    api::{enums, functions, types},
 };
 
 use super::{
@@ -11,19 +11,29 @@ use super::{
     random_i64, sync, tracked_rpc,
 };
 use crate::{
-    DirtySlices, GroupCallCommentItem, GroupCallCommentModeration, GroupCallRtmpConfig,
-    RtmpKeyVisibility, RtmpUrlAction, updates::peer_to_chat_id,
+    DirtySlices, GroupCallCommentItem, GroupCallCommentModeration, GroupCallRef,
+    GroupCallRtmpConfig, RtmpKeyVisibility, RtmpUrlAction, updates::peer_to_chat_id,
 };
 
 pub(super) const MAX_LIVE_COMMENTS: usize = 120;
 
-pub(crate) fn handle_send_comment(c: &mut TelegramClient, text: String) {
-    if c.group_call
-        .room
-        .as_ref()
-        .is_some_and(|room| room.kind == crate::GroupCallKind::Conference)
-    {
-        set_error(c, "Join the encrypted conference chat to send messages");
+#[derive(Clone, Debug)]
+pub(crate) enum CommentChange {
+    Sent(i64),
+    Removed(Vec<i32>),
+}
+
+fn accepts_comments(c: &TelegramClient, call: GroupCallRef) -> bool {
+    !c.group_call.busy
+        && c.group_call.room.as_ref().is_some_and(|room| {
+            room.call_ref == call
+                && room.kind != crate::GroupCallKind::Conference
+                && room.messages_enabled
+        })
+}
+
+pub(crate) fn handle_send_comment(c: &mut TelegramClient, call: GroupCallRef, text: String) {
+    if !accepts_comments(c, call) {
         return;
     }
     let trimmed = text.trim();
@@ -34,21 +44,10 @@ pub(crate) fn handle_send_comment(c: &mut TelegramClient, text: String) {
         set_error(c, "Reconnect to comment during this live stream");
         return;
     }
-    let Some((call_ref, messages_enabled)) = c
-        .group_call
-        .room
-        .as_ref()
-        .map(|r| (r.call_ref, r.messages_enabled))
-    else {
-        return;
-    };
-    if !messages_enabled {
-        set_error(c, "Comments are disabled for this live stream");
-        return;
-    }
+    let random_id = random_i64();
     let req = functions::phone::SendGroupCallMessage {
-        call: input_group_call(call_ref),
-        random_id: random_i64(),
+        call: input_group_call(call),
+        random_id,
         message: types::TextWithEntities {
             text: trimmed.to_owned(),
             entities: Vec::new(),
@@ -64,8 +63,9 @@ pub(crate) fn handle_send_comment(c: &mut TelegramClient, text: String) {
         &mut c.link,
         &mut c.pending_rpcs,
         &req,
-        PendingRpc::SendGroupCallMessage {
-            call_id: call_ref.id,
+        PendingRpc::RoomComment {
+            call,
+            change: CommentChange::Sent(random_id),
         },
     ) {
         c.group_call.busy = false;
@@ -94,31 +94,40 @@ pub(crate) fn on_send_comment_result(
 
 pub(crate) fn handle_delete_comments(
     c: &mut TelegramClient,
+    call: GroupCallRef,
     message_ids: Vec<i32>,
     moderation: GroupCallCommentModeration,
 ) {
-    if message_ids.is_empty() {
+    if message_ids.is_empty() || !accepts_comments(c, call) {
         return;
     }
     if !c.link.is_ready() {
         set_error(c, "Reconnect to moderate live stream comments");
         return;
     }
-    let Some((call_ref, can_manage)) = c
-        .group_call
-        .room
-        .as_ref()
-        .map(|r| (r.call_ref, r.can_manage))
-    else {
+    let Some(room) = &c.group_call.room else {
         return;
     };
-    if !can_manage {
-        set_error(c, "Only stream administrators can delete viewer comments");
+    let viewer = c.session.user_id.map(crate::ChatId::User);
+    let permitted = message_ids.iter().all(|id| {
+        room.comments
+            .iter()
+            .find(|item| item.id == *id)
+            .is_some_and(|item| {
+                (room.can_manage || item.is_by(viewer))
+                    && (!moderation.report_spam() || (room.can_manage && !item.is_by(viewer)))
+            })
+    });
+    if !permitted {
+        set_error(
+            c,
+            "You can no longer remove this selection of live comments",
+        );
         return;
     }
     let req = functions::phone::DeleteGroupCallMessages {
         report_spam: moderation.report_spam(),
-        call: input_group_call(call_ref),
+        call: input_group_call(call),
         messages: message_ids.clone(),
     };
     c.group_call.busy = true;
@@ -128,9 +137,9 @@ pub(crate) fn handle_delete_comments(
         &mut c.link,
         &mut c.pending_rpcs,
         &req,
-        PendingRpc::DeleteGroupCallMessages {
-            call_id: call_ref.id,
-            message_ids,
+        PendingRpc::RoomComment {
+            call,
+            change: CommentChange::Removed(message_ids),
         },
     ) {
         c.group_call.busy = false;
@@ -139,20 +148,40 @@ pub(crate) fn handle_delete_comments(
     c.mark_dirty_slices(DirtySlices::CALL);
 }
 
-pub(crate) fn on_delete_comments_result(
+pub(crate) fn on_comment_result(
     c: &mut TelegramClient,
-    call_id: i64,
-    message_ids: &[i32],
+    call: GroupCallRef,
+    change: CommentChange,
     body: &[u8],
     now_ms: u64,
 ) {
+    let updates = enums::Updates::from_bytes(body);
+    let confirmed = updates.is_ok();
+    if let Ok(batch) = updates {
+        sync::process_updates(c, batch, now_ms);
+    }
+    let Some(room) = c
+        .group_call
+        .room
+        .as_mut()
+        .filter(|room| room.call_ref == call)
+    else {
+        return;
+    };
     c.group_call.busy = false;
-    sync::handle_updates_bytes(c, body, now_ms);
-    if let Some(ref mut room) = c.group_call.room
-        && room.call_ref.id == call_id
-    {
-        room.comments.retain(|msg| !message_ids.contains(&msg.id));
-        c.group_call.status_message = Some("Comment removed".into());
+    if !confirmed {
+        set_error(c, "Telegram did not confirm this comment change");
+        return;
+    }
+    match change {
+        CommentChange::Sent(random_id) => {
+            c.group_call.comment_sent = Some((call, random_id));
+            c.group_call.status_message = Some("Comment sent".into());
+        }
+        CommentChange::Removed(ids) => {
+            room.comments.retain(|msg| !ids.contains(&msg.id));
+            c.group_call.status_message = Some("Comment removed".into());
+        }
     }
     c.mark_dirty_slices(DirtySlices::CALL);
 }

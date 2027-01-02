@@ -3526,11 +3526,15 @@ pub enum ClientCommand {
     StopBroadcast(u64),
     /// Sends a free comment to the active live stream (`phone.sendGroupCallMessage`, `L884`).
     SendGroupCallComment {
+        /// Room in which the draft was composed.
+        call: crate::GroupCallRef,
         /// Plain text comment body.
         text: String,
     },
-    /// Deletes live stream comments as a room administrator (`phone.deleteGroupCallMessages`, `L884`).
+    /// Removes the author's own live comments or moderates the room as an administrator.
     DeleteGroupCallComments {
+        /// The room owns the comment IDs.
+        call: crate::GroupCallRef,
         /// Comment IDs to delete.
         message_ids: Vec<i32>,
         /// Optional spam reporting flag.
