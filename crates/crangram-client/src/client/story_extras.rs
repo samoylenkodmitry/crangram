@@ -1,12 +1,13 @@
 //! Story overlays (`L937`), eligible story/channel reposting (`L938`), and live story broadcasting (`L939`).
 
+pub(super) mod live;
 use crangram_tl::api::{enums, functions, types};
 
-use super::{PendingRpc, TelegramClient, random_i64, stories::encode_story_audience, sync};
+use super::{PendingRpc, TelegramClient, random_i64, stories::encode_story_audience, tracked_rpc};
 use crate::{
-    ChatId, DirtySlices, GroupCallCommentItem, LiveStoryEndAction, LiveStorySession,
-    StartLiveStoryRequest, StoryCaptionPosition, StoryLinkOverlay, StoryMusicOverlay,
-    StoryOverlays, StoryReactionOverlay, StoryRepostSource, updates::peer_to_chat_id,
+    ChatId, DirtySlices, LiveStoryPhase, LiveStorySession, StartLiveStoryRequest,
+    StoryCaptionPosition, StoryLinkOverlay, StoryMusicOverlay, StoryOverlays, StoryReactionOverlay,
+    StoryRepostSource, updates::peer_to_chat_id,
 };
 
 fn area_coords(x_permille: u16, y_permille: u16, w: f64, h: f64) -> types::MediaAreaCoordinates {
@@ -261,6 +262,14 @@ pub(crate) fn handle_open_repost_channel_post(c: &mut TelegramClient, chat: Chat
 }
 
 pub(crate) fn handle_open_live_story(c: &mut TelegramClient) {
+    if c.stories.state.live_story.as_ref().is_some_and(|story| {
+        matches!(
+            story.phase,
+            LiveStoryPhase::Replay | LiveStoryPhase::Removed | LiveStoryPhase::Processing
+        )
+    }) {
+        c.stories.state.live_story = None;
+    }
     c.stories.state.live_story_open = true;
     c.stories.state.publish_error = None;
     c.mark_dirty_slices(DirtySlices::STORIES);
@@ -274,6 +283,22 @@ pub(crate) fn handle_close_live_story(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_start_live_story(c: &mut TelegramClient, req_data: StartLiveStoryRequest) {
+    let Some(owner) = c.session.user_id else {
+        return;
+    };
+    if c.stories.state.publishing
+        || c.stories.state.live_story.as_ref().is_some_and(|story| {
+            matches!(
+                story.phase,
+                LiveStoryPhase::Live
+                    | LiveStoryPhase::Starting
+                    | LiveStoryPhase::Ending
+                    | LiveStoryPhase::Removing
+            )
+        })
+    {
+        return;
+    }
     if !c.link.is_ready() {
         c.stories.state.publish_error =
             Some("Reconnect before starting a live story broadcast.".into());
@@ -288,17 +313,17 @@ pub(crate) fn handle_start_live_story(c: &mut TelegramClient, req_data: StartLiv
     let parsed = crate::parse_markdown(&req_data.caption);
     let entities = crate::rich_text::encode_entities(&parsed.text, &parsed.entities);
     let privacy_rules = encode_story_audience(c, &req_data.audience);
-    let self_peer = c.session.user_id.map_or(ChatId::User(0), ChatId::User);
+    c.stories.state.status_message = None;
     c.stories.state.live_story = Some(LiveStorySession {
-        peer: self_peer,
-        story_id: None,
-        call_ref: None,
+        peer: ChatId::User(owner),
+        target: None,
         caption: parsed.text.clone(),
         audience: req_data.audience,
         messages_enabled: req_data.messages_enabled,
         rtmp_stream: req_data.rtmp_stream,
-        active: false,
-        replay_saved: false,
+        phase: LiveStoryPhase::Starting,
+        sending: false,
+        sent: None,
         comments: Vec::new(),
     });
     let rpc = functions::stories::StartLive {
@@ -314,132 +339,13 @@ pub(crate) fn handle_start_live_story(c: &mut TelegramClient, req_data: StartLiv
         // Never authorize paid Stars messages on live stories.
         send_paid_messages_stars: None,
     };
-    c.send_rpc_tracked(&rpc, PendingRpc::StartLiveStory { seq });
-    c.mark_dirty_slices(DirtySlices::STORIES);
-}
-
-pub(crate) fn on_live_story_started(c: &mut TelegramClient, seq: u64, body: &[u8], now_ms: u64) {
-    if seq != c.stories.publish_seq {
-        return;
-    }
-    c.stories.state.publishing = false;
-    sync::handle_updates_bytes(c, body, now_ms);
-    if let Some(ref mut live) = c.stories.state.live_story {
-        live.active = true;
-        if let Some(room) = &c.group_call.room {
-            live.call_ref = Some(room.call_ref);
-        }
-    }
-    c.stories.state.status_message = Some("Live story broadcast is on air".into());
-    c.mark_dirty_slices(DirtySlices::STORIES);
-}
-
-pub(crate) fn handle_send_live_story_comment(c: &mut TelegramClient, text: String) {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return;
-    }
-    let Some(live) = c.stories.state.live_story.as_mut() else {
-        return;
-    };
-    if !live.active {
-        c.stories.state.publish_error =
-            Some("Start the live story before sending chat messages.".into());
-        c.mark_dirty_slices(DirtySlices::STORIES);
-        return;
-    }
-    if !live.messages_enabled {
-        c.stories.state.publish_error =
-            Some("Chat overlay is disabled for this live story.".into());
-        c.mark_dirty_slices(DirtySlices::STORIES);
-        return;
-    }
-    let next_id = live.comments.last().map_or(1, |m| m.id.saturating_add(1));
-    let self_peer = c.session.user_id.map_or(ChatId::User(0), ChatId::User);
-    live.comments.push(GroupCallCommentItem {
-        id: next_id,
-        sender_peer: self_peer,
-        sender_name: "You".to_owned(),
-        date: 0,
-        text: trimmed.to_owned(),
-        from_admin: true,
-        paid_stars: None,
-    });
-    let call_ref = live.call_ref;
-    if let Some(cr) = call_ref
-        && c.link.is_ready()
-    {
-        let rpc = functions::phone::SendGroupCallMessage {
-            call: enums::InputGroupCall::InputGroupCall(types::InputGroupCall {
-                id: cr.id,
-                access_hash: cr.access_hash,
-            }),
-            random_id: random_i64(),
-            message: types::TextWithEntities {
-                text: trimmed.to_owned(),
-                entities: Vec::new(),
-            },
-            allow_paid_stars: None,
-            send_as: None,
-        };
-        c.send_rpc_tracked(&rpc, PendingRpc::SendGroupCallMessage { call_id: cr.id });
-    }
-    c.mark_dirty_slices(DirtySlices::STORIES);
-}
-
-pub(crate) fn handle_end_live_story(c: &mut TelegramClient, action: LiveStoryEndAction) {
-    let Some(ref mut live) = c.stories.state.live_story else {
-        return;
-    };
-    live.active = false;
-    let peer = live.peer;
-    let story_id = live.story_id;
-    let call_ref = live.call_ref;
-    match action {
-        LiveStoryEndAction::SaveReplay => {
-            live.replay_saved = true;
-            c.stories.state.status_message =
-                Some("Live story ended — replay saved to your profile".into());
-        }
-        LiveStoryEndAction::Discard => {
-            live.replay_saved = false;
-            c.stories.state.status_message = Some("Live story ended and replay discarded".into());
-            if let Some(sid) = story_id
-                && c.link.is_ready()
-            {
-                let req = functions::stories::DeleteStories {
-                    peer: enums::InputPeer::Self_(types::InputPeerSelf),
-                    id: vec![sid],
-                };
-                c.stories.action_seq = c.stories.action_seq.wrapping_add(1);
-                let seq = c.stories.action_seq;
-                c.send_rpc_tracked(
-                    &req,
-                    PendingRpc::DeleteStory {
-                        peer,
-                        story_id: sid,
-                        seq,
-                    },
-                );
-            }
-        }
-    }
-    if let Some(cr) = call_ref
-        && c.link.is_ready()
-    {
-        let req = functions::phone::DiscardGroupCall {
-            call: enums::InputGroupCall::InputGroupCall(types::InputGroupCall {
-                id: cr.id,
-                access_hash: cr.access_hash,
-            }),
-        };
-        c.send_rpc_tracked(
-            &req,
-            PendingRpc::DiscardGroupCall {
-                chat: None,
-                call_id: cr.id,
-            },
-        );
+    if let Err(reason) = tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
+        &rpc,
+        PendingRpc::StartLiveStory { seq },
+    ) {
+        live::start_failed(c, seq, reason);
     }
     c.mark_dirty_slices(DirtySlices::STORIES);
 }

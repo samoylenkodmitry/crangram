@@ -1021,6 +1021,10 @@ fn broadcast_end(c: &mut TelegramClient, id: i64) {
 }
 
 pub(crate) fn on_live_group_call_update(c: &mut TelegramClient, u: &types::UpdateGroupCall) {
+    if u.live_story {
+        super::story_extras::live::call_update(c, u);
+        return;
+    }
     let peer_chat = u.peer.as_ref().map(peer_to_chat_id);
     match &u.call {
         enums::GroupCall::Discarded(disc) => {

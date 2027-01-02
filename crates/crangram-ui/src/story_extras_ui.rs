@@ -3,17 +3,16 @@
 use std::sync::Arc;
 
 use crangram_client::{
-    LiveStoryEndAction, StartLiveStoryRequest, StoriesState, StoryAudience, StoryCaptionPosition,
-    StoryEntry, StoryLinkOverlay, StoryMusicOverlay, StoryOverlays, StoryReactionOverlay,
-    StoryRepostSource,
+    LiveStoryEndAction, LiveStoryPhase, StartLiveStoryRequest, StoriesState, StoryAudience,
+    StoryCaptionPosition, StoryEntry, StoryLinkOverlay, StoryMusicOverlay, StoryOverlays,
+    StoryReactionOverlay, StoryRepostSource,
 };
 use cranpose::{
-    TextFieldBuffer,
     liquid::LiquidTheme,
     prelude::{
         Alignment, Box, BoxSpec, Column, ColumnSpec, LinearArrangement, Modifier, MutableState,
         Row, RowSpec, ScrollState, Text, TextFieldState, TextWithOptions, VerticalAlignment,
-        composable, key, local_uri_handler, remember, rememberMutableStateOf,
+        composable, key, local_uri_handler, remember, rememberKeyed, rememberMutableStateOf,
     },
     text::FontWeight,
     widgets::{FlowRow, FlowSpec},
@@ -383,7 +382,10 @@ pub(crate) fn LiveStoryDialog(
     palette: CrangramPalette,
 ) {
     let caption_field = remember(|| TextFieldState::new("")).with(|s| *s);
-    let comment_field = remember(|| TextFieldState::new("")).with(|s| *s);
+    let comment_field = rememberKeyed(
+        state.live_story.as_ref().and_then(|live| live.target),
+        |_| TextFieldState::new(""),
+    );
     let audience = rememberMutableStateOf(|| StoryAudience::Everyone);
     let messages_enabled = rememberMutableStateOf(|| true);
     let rtmp_stream = rememberMutableStateOf(|| false);
@@ -469,13 +471,29 @@ pub(crate) fn LiveStoryDialog(
                                     StoryAudience::CloseFriends => "Close Friends",
                                     StoryAudience::SelectedContacts(_) => "Selected Contacts",
                                 };
-                                let state_badge = if live.active {
-                                    format!("ON AIR · Audience: {aud_label}")
-                                } else if live.replay_saved {
-                                    format!("ENDED · Replay saved ({aud_label})")
-                                } else {
-                                    format!("ENDED · Replay discarded ({aud_label})")
+                                let state_badge = match live.phase {
+                                    LiveStoryPhase::Starting => {
+                                        "Waiting for the live stream…".to_owned()
+                                    }
+                                    LiveStoryPhase::Live => {
+                                        format!("ON AIR · Audience: {aud_label}")
+                                    }
+                                    LiveStoryPhase::Ending => "Ending the broadcast…".to_owned(),
+                                    LiveStoryPhase::Processing => {
+                                        "Ended · Waiting for the recording".to_owned()
+                                    }
+                                    LiveStoryPhase::Replay => {
+                                        format!("ENDED · Replay available ({aud_label})")
+                                    }
+                                    LiveStoryPhase::Removing => {
+                                        "Removing the live story…".to_owned()
+                                    }
+                                    LiveStoryPhase::Removed => "Live story removed".to_owned(),
                                 };
+                                let active_target =
+                                    live.target.filter(|_| live.phase == LiveStoryPhase::Live);
+                                let sending = live.sending;
+                                let receipt = live.sent;
                                 Text(
                                     state_badge,
                                     Modifier::empty().test_tag("live-story-state-badge"),
@@ -525,7 +543,14 @@ pub(crate) fn LiveStoryDialog(
                                                 );
                                             });
                                         }
-                                        if live.active && live.messages_enabled {
+                                        if let Some(target) = active_target
+                                            && live.messages_enabled
+                                        {
+                                            let submitted =
+                                                crate::group_call_dialog::rememberCommentSubmission(
+                                                    comment_field,
+                                                    receipt,
+                                                );
                                             let draft = comment_field.text();
                                             Row(
                                                 Modifier::empty().fill_max_width(),
@@ -548,19 +573,20 @@ pub(crate) fn LiveStoryDialog(
                                                         palette,
                                                     );
                                                     let send_text = draft.clone();
+                                                    let submitted = submitted.clone();
                                                     PillButtonEnabled(
                                                         "Send".to_owned(),
                                                         palette.accent,
                                                         palette.text_on_accent,
-                                                        !send_text.trim().is_empty(),
+                                                        !sending && !send_text.trim().is_empty(),
                                                         Modifier::empty()
                                                             .test_tag("live-story-comment-send"),
                                                         move || {
+                                                            submitted.call();
                                                             vm.get().on_send_live_story_comment(
+                                                                target,
                                                                 send_text.clone(),
                                                             );
-                                                            comment_field
-                                                                .edit(TextFieldBuffer::clear);
                                                         },
                                                     );
                                                 },
@@ -568,7 +594,7 @@ pub(crate) fn LiveStoryDialog(
                                         }
                                     },
                                 );
-                                if live.active {
+                                if let Some(target) = active_target {
                                     Row(
                                         Modifier::empty().fill_max_width(),
                                         RowSpec::new().horizontal_arrangement(
@@ -584,6 +610,7 @@ pub(crate) fn LiveStoryDialog(
                                                     .test_tag("live-story-end-save-replay"),
                                                 move || {
                                                     vm.get().on_end_live_story(
+                                                        target,
                                                         LiveStoryEndAction::SaveReplay,
                                                     );
                                                 },
@@ -597,6 +624,7 @@ pub(crate) fn LiveStoryDialog(
                                                     .test_tag("live-story-end-discard"),
                                                 move || {
                                                     vm.get().on_end_live_story(
+                                                        target,
                                                         LiveStoryEndAction::Discard,
                                                     );
                                                 },

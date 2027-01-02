@@ -188,6 +188,17 @@ pub(crate) fn on_all_stories(c: &mut TelegramClient, mode: TrayFetchMode, seq: u
                 if c.restricted_peers.contains_key(&peer) {
                     continue;
                 }
+                if self_uid.map(ChatId::User) == Some(peer)
+                    && c.stories
+                        .state
+                        .live_story
+                        .as_ref()
+                        .is_some_and(|live| live.target.is_some())
+                {
+                    for item in &ps.stories {
+                        super::story_extras::live::observe(c, peer, item);
+                    }
+                }
                 let stories: Vec<StoryEntry> = ps
                     .stories
                     .into_iter()
