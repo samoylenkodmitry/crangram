@@ -4,7 +4,7 @@
 use std::sync::{Arc, Mutex};
 
 use crangram_client::{
-    AddressBookContact, ClientCommand, parse_contacts_file, parse_csv_contacts,
+    AddressBookAction, AddressBookContact, ClientCommand, parse_contacts_file, parse_csv_contacts,
     parse_vcard_contacts,
 };
 use crangram_tl::{
@@ -168,13 +168,21 @@ fn contacts_create_rename_delete_opt_in_sync_and_reset_saved() {
         Reply::Silence
     });
 
+    let account = app
+        .client
+        .snapshot_ref()
+        .accounts
+        .active_account
+        .expect("signed in");
     // 1. Address-book import is strictly opt-in: attempting import before enabling fails with zero RPC.
-    app.client
-        .dispatch(ClientCommand::ImportAddressBook(vec![AddressBookContact {
+    app.client.dispatch(ClientCommand::AddressBook {
+        account,
+        action: AddressBookAction::SyncDevice(vec![AddressBookContact {
             phone: "+1 555-222-2222".into(),
             first_name: "Bob".into(),
             last_name: "Jones".into(),
-        }]));
+        }]),
+    });
     app.client.tick();
     assert!(app.client.snapshot_ref().contacts_sync.error.is_some());
     assert!(lock(&imported_phones).is_empty());
@@ -246,20 +254,25 @@ fn contacts_create_rename_delete_opt_in_sync_and_reset_saved() {
     );
 
     // 6. Opt-in address-book sync imports deduplicated entries and loads saved count.
-    app.client
-        .dispatch(ClientCommand::SetAddressBookSyncEnabled(true));
-    app.client.dispatch(ClientCommand::ImportAddressBook(vec![
-        AddressBookContact {
-            phone: "+1 555-222-2222".into(),
-            first_name: "Bob".into(),
-            last_name: "Jones".into(),
-        },
-        AddressBookContact {
-            phone: "+15552222222".into(),
-            first_name: "Bob Duplicate".into(),
-            last_name: String::new(),
-        },
-    ]));
+    app.client.dispatch(ClientCommand::AddressBook {
+        account,
+        action: AddressBookAction::SetSync(true),
+    });
+    app.client.dispatch(ClientCommand::AddressBook {
+        account,
+        action: AddressBookAction::SyncDevice(vec![
+            AddressBookContact {
+                phone: "+1 555-222-2222".into(),
+                first_name: "Bob".into(),
+                last_name: "Jones".into(),
+            },
+            AddressBookContact {
+                phone: "+15552222222".into(),
+                first_name: "Bob Duplicate".into(),
+                last_name: String::new(),
+            },
+        ]),
+    });
     app.client.tick();
     assert!(app.tick_until(|c| {
         let s = &c.snapshot_ref().contacts_sync;
@@ -280,15 +293,11 @@ fn contacts_create_rename_delete_opt_in_sync_and_reset_saved() {
     assert_eq!(contacts[0].first_name, "Ada");
     let vcf = b"BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Ada Example\r\nitem1.TEL;VALUE=uri:tel:+12025550101;ext=42\r\nEND:VCARD\r\n";
     contacts.extend(parse_contacts_file("same.vcf", vcf).expect("vCard"));
-    let account = app
-        .client
-        .snapshot_ref()
-        .accounts
-        .active_account
-        .expect("signed in");
     lock(&imported_phones).clear();
-    app.client
-        .dispatch(ClientCommand::ImportContactFile { account, contacts });
+    app.client.dispatch(ClientCommand::AddressBook {
+        account,
+        action: AddressBookAction::ImportFile(contacts),
+    });
     app.client.tick();
     assert!(app.tick_until(|c| {
         let state = &c.snapshot_ref().contacts_sync;
@@ -307,7 +316,18 @@ fn contacts_create_rename_delete_opt_in_sync_and_reset_saved() {
     );
 
     // 7. Delete previously synced contacts calls contacts.resetSaved and clears saved_contacts.
-    app.client.dispatch(ClientCommand::DeleteSyncedContacts);
+    let other = crangram_client::AccountKey::new(account.env, account.user_id + 1);
+    app.client.dispatch(ClientCommand::AddressBook {
+        account: other,
+        action: AddressBookAction::RemoveSavedNumbers,
+    });
+    app.client.tick();
+    assert_eq!(*lock(&reset_calls), 0);
+    assert!(app.client.snapshot_ref().contacts_sync.sync_enabled);
+    app.client.dispatch(ClientCommand::AddressBook {
+        account,
+        action: AddressBookAction::RemoveSavedNumbers,
+    });
     app.client.tick();
     assert!(app.tick_until(|c| !c.snapshot_ref().contacts_sync.busy));
     assert_eq!(*lock(&reset_calls), 1);
@@ -408,15 +428,25 @@ fn contacts_retry_only_import_and_undecodable_save_delete_updates_report_errors(
     );
     assert_eq!(app.client.snapshot_ref().contacts_sync.last_retry_count, 1);
 
+    let account = app
+        .client
+        .snapshot_ref()
+        .accounts
+        .active_account
+        .expect("signed in");
     // 2. Address-book import returning zero imports + retry_contacts also reports an error.
-    app.client
-        .dispatch(ClientCommand::SetAddressBookSyncEnabled(true));
-    app.client
-        .dispatch(ClientCommand::ImportAddressBook(vec![AddressBookContact {
+    app.client.dispatch(ClientCommand::AddressBook {
+        account,
+        action: AddressBookAction::SetSync(true),
+    });
+    app.client.dispatch(ClientCommand::AddressBook {
+        account,
+        action: AddressBookAction::SyncDevice(vec![AddressBookContact {
             phone: "+1 555-888-0002".into(),
             first_name: "Book".into(),
             last_name: "Retry".into(),
-        }]));
+        }]),
+    });
     app.client.tick();
     assert!(app.tick_until(|c| !c.snapshot_ref().contacts_sync.busy));
     assert!(app.client.snapshot_ref().contacts_sync.error.is_some());
@@ -490,4 +520,78 @@ fn contacts_retry_only_import_and_undecodable_save_delete_updates_report_errors(
             .any(|ct| ct.user_id == 700),
         "undecodable DeleteContact reply must not remove local contact"
     );
+}
+
+#[test]
+fn a_new_contact_cancels_the_review_before_either_delete_call() {
+    use crangram_tl::api::functions::contacts::GetContacts;
+    let server = Arc::new(Mutex::new(vec![711_i64]));
+    let book = Arc::clone(&server);
+    let mutations = Arc::new(Mutex::new(Vec::<Vec<i64>>::new()));
+    let received = Arc::clone(&mutations);
+    let mut app = SignedIn::new(move |data| {
+        if GetContacts::from_bytes(data).is_ok() {
+            let ids = lock(&book);
+            return Reply::Result(
+                types::contacts::Contacts {
+                    contacts: ids
+                        .iter()
+                        .map(|&user_id| types::Contact {
+                            user_id,
+                            mutual: true,
+                        })
+                        .collect(),
+                    saved_count: ids.len() as i32,
+                    users: ids
+                        .iter()
+                        .map(|&id| sample_user(id, "Example", None, None, id * 100))
+                        .collect(),
+                }
+                .to_bytes(),
+            );
+        }
+        if ResetSaved::from_bytes(data).is_ok() {
+            lock(&received).push(Vec::new());
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(req) = DeleteContacts::from_bytes(data) {
+            let ids = req
+                .id
+                .into_iter()
+                .map(|user| match user {
+                    enums::InputUser::InputUser(input) => input.user_id,
+                    _ => panic!("only reviewed user IDs are valid"),
+                })
+                .collect::<Vec<_>>();
+            lock(&book).retain(|id| !ids.contains(id));
+            lock(&received).push(ids);
+            return Reply::Result(enums::Updates::TooLong(types::UpdatesTooLong).to_bytes());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::RefreshDialogs);
+    assert!(app.tick_until(|c| c.snapshot_ref().contacts.len() == 1));
+    let account = app
+        .client
+        .snapshot_ref()
+        .accounts
+        .active_account
+        .expect("signed in");
+    let confirm = |reviewed| ClientCommand::AddressBook {
+        account,
+        action: AddressBookAction::RemoveAll { reviewed },
+    };
+    lock(&server).push(712);
+    app.client.dispatch(confirm(vec![711]));
+    assert!(app.tick_until(|c| {
+        let snap = c.snapshot_ref();
+        snap.contacts.len() == 2 && !snap.contacts_sync.busy && snap.contacts_sync.error.is_some()
+    }));
+    assert!(lock(&mutations).is_empty());
+    app.client.dispatch(confirm(vec![712, 711]));
+    assert!(app.tick_until(
+        |c| c.snapshot_ref().contacts.is_empty() && !c.snapshot_ref().contacts_sync.busy
+    ));
+    assert_eq!(*lock(&mutations), vec![Vec::new(), vec![711, 712]]);
+    assert!(!app.client.snapshot_ref().contacts_sync.sync_enabled);
 }

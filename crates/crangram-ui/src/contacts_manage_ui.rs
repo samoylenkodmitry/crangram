@@ -1,6 +1,8 @@
 // Contact creation, renaming, deletion, and opt-in address-book sync controls (`D05`).
 
-use crangram_client::{ContactSummary, ContactsSyncState};
+mod removal;
+
+use crangram_client::{AddressBookAction, ContactSummary, ContactsSyncState};
 use cranpose::{
     prelude::{
         Column, ColumnSpec, FileFilter, FilePickerOptions, ImeAction, KeyboardOptions,
@@ -248,8 +250,15 @@ pub(crate) fn ContactsSyncSettingsCard(
     palette: CrangramPalette,
     vm: Handle<SettingsViewModel>,
 ) {
-    let confirm_reset = rememberMutableStateOf(|| false);
-    let reset_owner = rememberMutableStateOf(|| None::<crangram_client::AccountKey>);
+    let Some(account) = vm
+        .get()
+        .accounts()
+        .collectAsStateWithLifecycle()
+        .get()
+        .active_account
+    else {
+        return;
+    };
     let import_error = vm
         .get()
         .contacts_import_error()
@@ -337,7 +346,10 @@ pub(crate) fn ContactsSyncSettingsCard(
                     .enabled(!busy),
                 enabled,
                 palette,
-                move |enabled| vm.get().on_set_address_book_sync_enabled(enabled),
+                move |enabled| {
+                    vm.get()
+                        .on_address_book(account, AddressBookAction::SetSync(enabled))
+                },
             );
             if enabled {
                 if matches!(
@@ -361,7 +373,7 @@ pub(crate) fn ContactsSyncSettingsCard(
                         },
                     );
                 }
-                cranpose::prelude::key(vm.get().contacts_owner(), move || {
+                cranpose::prelude::key(account, move || {
                     ImportContactsButton(vm, busy, palette);
                 });
             }
@@ -379,40 +391,14 @@ pub(crate) fn ContactsSyncSettingsCard(
                     .test_tag("settings-contacts-refresh-saved"),
                 move || {
                     if !busy {
-                        vm.get().on_load_saved_contacts();
+                        vm.get()
+                            .on_address_book(account, AddressBookAction::CheckSaved);
                     }
                 },
             );
-            PillButton(
-                "Remove Numbers Without Telegram Accounts".to_owned(),
-                palette.surface,
-                palette.danger_red,
-                Modifier::empty()
-                    .fill_max_width()
-                    .test_tag("settings-contacts-reset-saved"),
-                move || {
-                    if !busy {
-                        reset_owner.set(vm.get().contacts_owner());
-                        confirm_reset.set(true);
-                    }
-                },
-            );
-            crate::widgets::ConfirmActionDialog(
-                confirm_reset,
-                "contacts-reset",
-                "Turn off sync and remove saved numbers without Telegram accounts? Your Telegram contacts and device contacts will stay.",
-                "Confirm Delete Synced",
-                palette,
-                move || {
-                    if !busy
-                        && reset_owner
-                            .get_non_reactive()
-                            .is_some_and(|owner| Some(owner) == vm.get().contacts_owner())
-                    {
-                        vm.get().on_delete_synced_contacts();
-                    }
-                },
-            );
+            cranpose::prelude::key(account, move || {
+                removal::RemovalChoices(account, vm, busy, palette);
+            });
             if let Some(msg) = status.clone() {
                 Text(
                     msg,

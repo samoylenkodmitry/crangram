@@ -498,8 +498,8 @@ pub use checklists::{
 };
 pub use client::TelegramClient;
 pub use contacts_manage::{
-    AddressBookContact, ContactsSyncState, SavedPhoneContact, normalize_phone, parse_contacts_file,
-    parse_csv_contacts, parse_vcard_contacts,
+    AddressBookAction, AddressBookContact, ContactsSyncState, SavedPhoneContact, normalize_phone,
+    parse_contacts_file, parse_csv_contacts, parse_vcard_contacts,
 };
 pub use deep_link::{
     BotStartScope, GiftCode, ProxyKind, SettingsLink, SettingsSection, StickerPackKind,

@@ -3,6 +3,7 @@
 //! `contacts.getSaved`, `contacts.resetSaved`) (`D05`).
 
 mod receipts;
+pub(super) mod removal;
 pub(super) mod saved;
 
 use std::collections::HashSet;
@@ -20,6 +21,32 @@ use crate::{
     AddressBookContact, ChatId, ContactsSyncState, DirtySlices, SavedPhoneContact,
     contacts_manage::normalize_phone, storage::STORE_NAMESPACE, updates::extract_contact_summary,
 };
+
+pub(super) fn dispatch(
+    c: &mut TelegramClient,
+    account: crate::AccountKey,
+    action: crate::AddressBookAction,
+) {
+    use crate::AddressBookAction;
+    if !c.app_lock.admits_content() || c.session.account_key() != Some(account) {
+        return;
+    }
+    match action {
+        AddressBookAction::SetSync(enabled) => handle_set_sync_enabled(
+            c,
+            if enabled {
+                SyncOptIn::Enabled
+            } else {
+                SyncOptIn::Disabled
+            },
+        ),
+        AddressBookAction::SyncDevice(rows) => handle_import_address_book(c, rows, Book::Device),
+        AddressBookAction::ImportFile(rows) => handle_import_address_book(c, rows, Book::File),
+        AddressBookAction::CheckSaved => saved::check(c),
+        AddressBookAction::RemoveSavedNumbers => removal::begin(c, account, None),
+        AddressBookAction::RemoveAll { reviewed } => removal::begin(c, account, Some(reviewed)),
+    }
+}
 
 const SYNC_OPT_IN_BLOB_KEY: &str = "contacts_sync_opt_in";
 const MAX_IMPORT_BATCH: usize = 100;
@@ -39,7 +66,7 @@ pub(crate) enum ImportOrigin {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum SyncOptIn {
+enum SyncOptIn {
     Enabled,
     Disabled,
 }
@@ -85,7 +112,7 @@ fn persist_sync(c: &mut TelegramClient, enabled: bool) -> bool {
     true
 }
 
-pub(crate) fn handle_set_sync_enabled(c: &mut TelegramClient, opt_in: SyncOptIn) {
+fn handle_set_sync_enabled(c: &mut TelegramClient, opt_in: SyncOptIn) {
     let enabled = opt_in == SyncOptIn::Enabled;
     if (enabled && has_pending_mutations(c)) || !persist_sync(c, enabled) {
         return;
@@ -130,12 +157,12 @@ pub(crate) fn handle_create_contact_by_phone(
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Book {
+enum Book {
     Device,
     File,
 }
 
-pub(super) fn handle_import_address_book(
+fn handle_import_address_book(
     c: &mut TelegramClient,
     contacts: Vec<AddressBookContact>,
     book: Book,
@@ -201,7 +228,7 @@ fn dispatch_import(
     if c.pending_rpcs.values().any(|rpc| {
         matches!(
             rpc,
-            PendingRpc::ImportContacts { .. } | PendingRpc::ResetSavedContacts
+            PendingRpc::ImportContacts { .. } | PendingRpc::ContactRemoval(_)
         )
     }) {
         return;
@@ -353,6 +380,9 @@ pub(crate) fn handle_save_contact(
     phone: String,
     share_phone: PhonePrivacyShare,
 ) {
+    if removal::pending(c) {
+        return;
+    }
     let first_name = first_name.trim().to_owned();
     let last_name = last_name.trim().to_owned();
     let phone = normalize_phone(&phone);
@@ -463,6 +493,9 @@ pub(crate) fn on_save_contact_error(c: &mut TelegramClient, err: &RpcErrorInfo) 
 }
 
 pub(crate) fn handle_delete_contact(c: &mut TelegramClient, user_id: i64) {
+    if removal::pending(c) {
+        return;
+    }
     if !c.link.is_ready() {
         c.contacts_sync.error = Some("Reconnect to delete a contact".into());
         c.mark_dirty_slices(DirtySlices::DIALOGS);
@@ -520,63 +553,6 @@ pub(crate) fn on_delete_contact_error(c: &mut TelegramClient, err: &RpcErrorInfo
     c.mark_dirty_slices(DirtySlices::DIALOGS);
 }
 
-pub(crate) fn handle_delete_synced_contacts(c: &mut TelegramClient) {
-    if has_pending_mutations(c) || c.contacts_sync.loading_saved {
-        return;
-    }
-    // Stop the observer before clearing the remote copy.
-    if !persist_sync(c, false) {
-        return;
-    }
-    c.contacts_sync.status_message = None;
-    if !c.link.is_ready() {
-        c.contacts_sync.error = Some("Sync is off. Reconnect to remove saved numbers.".into());
-        c.mark_dirty_slices(DirtySlices::DIALOGS);
-        return;
-    }
-    c.contacts_sync.busy = true;
-    c.contacts_sync.error = None;
-    c.contacts_sync.status_message = None;
-    if let Err(reason) = tracked_rpc(
-        &mut c.link,
-        &mut c.pending_rpcs,
-        &functions::contacts::ResetSaved,
-        PendingRpc::ResetSavedContacts,
-    ) {
-        c.contacts_sync.busy = has_pending_mutations(c);
-        c.contacts_sync.error = Some(reason);
-    }
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
-}
-
-pub(crate) fn on_reset_saved_result(c: &mut TelegramClient, body: &[u8]) {
-    c.contacts_sync.busy = has_pending_mutations(c);
-    if !matches!(bool::from_bytes(body), Ok(true)) {
-        c.contacts_sync.error = Some("Telegram declined deleting synced contacts".into());
-        c.mark_dirty_slices(DirtySlices::DIALOGS);
-        return;
-    }
-    c.contacts_sync.saved_contacts.clear();
-    c.contacts_sync.saved_checked = false;
-    c.contacts_sync.last_imported_count = 0;
-    c.contacts_sync.last_retry_count = 0;
-    c.contacts_sync.error = None;
-    c.contacts_sync.status_message =
-        Some("Sync is off. Telegram removed saved numbers without Telegram accounts.".into());
-    c.status_banner = c.contacts_sync.status_message.clone();
-    c.send_rpc_tracked(
-        &functions::contacts::GetContacts { hash: 0 },
-        PendingRpc::GetContacts,
-    );
-    c.mark_dirty_slices(DirtySlices::DIALOGS.union(DirtySlices::BANNER));
-}
-
-pub(crate) fn on_reset_saved_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
-    c.contacts_sync.busy = has_pending_mutations(c);
-    c.contacts_sync.error = Some(format_rpc_error(err));
-    c.mark_dirty_slices(DirtySlices::DIALOGS);
-}
-
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
     c.contact_import = None;
     let mut dirty = false;
@@ -606,7 +582,7 @@ fn has_pending_mutations(c: &TelegramClient) -> bool {
             PendingRpc::SaveContact(_)
                 | PendingRpc::DeleteContact { .. }
                 | PendingRpc::ImportContacts { .. }
-                | PendingRpc::ResetSavedContacts
+                | PendingRpc::ContactRemoval(_)
         )
     })
 }

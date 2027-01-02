@@ -164,7 +164,7 @@ pub(crate) use search_query::search_queries;
 pub(crate) use secret_sheet_view_model::SecretSheetViewModel;
 pub(crate) use settings_page::SettingsPage;
 pub(crate) use settings_view_model::{
-    SettingsViewData, SettingsViewModel, StorageBrowser, StorageState,
+    ContactReview, SettingsViewData, SettingsViewModel, StorageBrowser, StorageState,
 };
 pub(crate) use shared_media_view_model::{InfoTabMode, MediaAction, SharedMediaViewModel};
 pub(crate) use stories_view_model::StoriesViewModel;

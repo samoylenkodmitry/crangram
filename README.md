@@ -47,7 +47,7 @@ Pure-Rust Telegram client built from scratch on [Cranpose](https://github.com/sa
 
 ## Feature Parity with Official Telegram Clients
 
-CranGram tracks **807 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
+CranGram tracks **808 individual behaviors** across **41 areas**. [Issue #39](https://github.com/samoylenkodmitry/crangram/issues/39) groups them into larger tasks. The issue has separate acceptance checks for devices and Telegram accounts. A task can span several tables.
 
 The comparison uses [Telegram’s release notes](https://telegram.org/blog) through August 25, 2026 and the linked [API guides](https://core.telegram.org/api). The evidence covers the behavior described in each row. Telegram can vary features by platform, account and region.
 
@@ -72,7 +72,7 @@ The comparison uses [Telegram’s release notes](https://telegram.org/blog) thro
 | --- | ---: | --- |
 | Tested | 623 | A public offline test covers the action. The label describes coverage in source. It does not confirm a run on the latest commit. UI tests can stop at command dispatch. Client tests can use simulated Telegram responses. |
 | Partial | 45 | CranGram implements part of the workflow. The row names the remaining check. |
-| Device | 45 | Verification requires a platform service, a device or live delivery. |
+| Device | 46 | Verification requires a platform service, a device or live delivery. |
 | Eligibility | 36 | Telegram restricts access by account, region, payment or server policy. These rows make no support claim. |
 | In v0.1.20 | 47 | The [tagged source](https://github.com/samoylenkodmitry/crangram/tree/v0.1.20) includes the change. The row links its evidence. |
 | In v0.1.21 | 6 | The [release](https://github.com/samoylenkodmitry/crangram/releases/tag/v0.1.21) includes desktop and iOS builds. The Android build failed. |
@@ -754,6 +754,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Add a contact | Tested | The new chat dialog dispatches creation. | [UI](crates/crangram-ui/tests/contacts_manage.rs) |
 | Rename or remove a contact | Tested | The contact flow confirms deletion. | [UI](crates/crangram-ui/tests/contacts_manage.rs) · [Client](crates/crangram-client/tests/transfers/contacts_manage.rs) |
 | Import a contact file | Tested | Settings offers opt-in import. [CSV import](crates/crangram-client/src/contacts_manage/csv_import.rs) reads phone columns by heading, including multiple numbers and quoted records. A vCard can use grouped telephone properties. Locking the app or leaving the import screen cancels a pending selection. Verify file access on a device. Reset turns off sync before [Telegram removes numbers without accounts](https://core.telegram.org/method/contacts.resetSaved). Settings offers a [contacts-only export](https://core.telegram.org/api/takeout) for the saved count. Verify account switching and deletion on a device. | [UI](crates/crangram-ui/tests/contacts_manage.rs) |
+| [Delete all synced contacts](https://github.com/DrKLO/Telegram/blob/master/TMessagesProj/src/main/java/org/telegram/messenger/ContactsController.java#L460-L467) | Device | Review All Synced Contacts lists the Telegram contacts for this account. Confirmation checks the list against Telegram before turning off sync. CranGram clears saved numbers first. It then [removes the reviewed Telegram contacts](https://core.telegram.org/method/contacts.deleteContacts). Chats and the device address book stay intact. Check partial failure and sync from another device with disposable contacts. | [Review](crates/crangram-ui/src/contacts_manage_ui/removal.rs) · [Client](crates/crangram-client/src/client/contacts_manage/removal.rs) |
 | Follow changes in the device address book | Tested | Cranpose’s `rememberDeviceContacts` supplies revisions. The client records [per-account fingerprints](crates/crangram-client/src/client/contacts_manage/receipts.rs) for accepted rows. Edits and Telegram retry requests stay eligible. Check permission changes and duplicate handling across restarts. | [UI](crates/crangram-ui/tests/cranpose_services.rs) · [Client](crates/crangram-client/tests/transfers/contacts_manage.rs) |
 | Check and update a username | Tested | The client ignores stale checks and updates the selected handle. | [UI](crates/crangram-ui/tests/profile_media.rs) · [Client](crates/crangram-client/tests/transfers/profile_media.rs) |
 | Reorder additional usernames | Tested | The profile handles activation and ordering. | [UI](crates/crangram-ui/tests/profile_media.rs) |

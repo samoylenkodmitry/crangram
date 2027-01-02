@@ -50,6 +50,8 @@ fn build_settings_state(
 
 use super::InactivityEditor;
 
+mod contacts;
+pub(crate) use contacts::ContactReview;
 mod storage;
 pub(crate) use storage::{StorageBrowser, StorageState};
 
@@ -643,16 +645,6 @@ impl SettingsViewModel {
         self.contacts_import_error.as_state_flow()
     }
 
-    pub(crate) fn on_set_address_book_sync_enabled(&self, enabled: bool) {
-        self.contacts_import_error.set(None);
-        self.telegram
-            .dispatch(ClientCommand::SetAddressBookSyncEnabled(enabled));
-    }
-
-    pub(crate) fn contacts_owner(&self) -> Option<crangram_client::AccountKey> {
-        self.telegram.accounts().value().active_account
-    }
-
     pub(crate) fn on_contacts_import_status(&self, error: Option<String>) {
         self.contacts_import_error.set(error);
     }
@@ -686,21 +678,12 @@ impl SettingsViewModel {
             .map_err(str::to_owned)
             .and_then(|file| crangram_client::parse_contacts_file(&file.name, &file.bytes));
         match result {
-            Ok(contacts) => self
-                .telegram
-                .dispatch(ClientCommand::ImportContactFile { account, contacts }),
+            Ok(contacts) => self.telegram.dispatch(ClientCommand::AddressBook {
+                account,
+                action: crangram_client::AddressBookAction::ImportFile(contacts),
+            }),
             Err(error) => self.on_contacts_import_status(Some(error)),
         }
-    }
-
-    pub(crate) fn on_load_saved_contacts(&self) {
-        self.contacts_import_error.set(None);
-        self.telegram.dispatch(ClientCommand::LoadSavedContacts);
-    }
-
-    pub(crate) fn on_delete_synced_contacts(&self) {
-        self.contacts_import_error.set(None);
-        self.telegram.dispatch(ClientCommand::DeleteSyncedContacts);
     }
 
     pub(crate) fn top_peers(&self) -> StateFlow<crangram_client::TopPeersState> {

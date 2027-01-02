@@ -527,6 +527,8 @@ fn device_contacts_live_sync_dispatches_import_on_initial_load_and_edits() {
 
     let mut snap = conversation();
     snap.active_chat = None;
+    let owner = crangram_client::AccountKey::new(crangram_mtproto::Environment::Production, 7);
+    snap.accounts.active_account = Some(owner);
     snap.contacts_sync.sync_enabled = true;
 
     let sent = Rc::new(RefCell::new(Vec::<ClientCommand>::new()));
@@ -548,7 +550,10 @@ fn device_contacts_live_sync_dispatches_import_on_initial_load_and_edits() {
         .borrow()
         .iter()
         .filter_map(|c| match c {
-            ClientCommand::ImportAddressBook(list) => Some(list.clone()),
+            ClientCommand::AddressBook {
+                account,
+                action: crangram_client::AddressBookAction::SyncDevice(list),
+            } if *account == owner => Some(list.clone()),
             _ => None,
         })
         .collect();
@@ -577,7 +582,10 @@ fn device_contacts_live_sync_dispatches_import_on_initial_load_and_edits() {
         .borrow()
         .iter()
         .filter_map(|c| match c {
-            ClientCommand::ImportAddressBook(list) => Some(list.clone()),
+            ClientCommand::AddressBook {
+                account,
+                action: crangram_client::AddressBookAction::SyncDevice(list),
+            } if *account == owner => Some(list.clone()),
             _ => None,
         })
         .collect();

@@ -83,7 +83,10 @@ fn ActiveDeviceContactsObserver(
         }
         let entries = device_contacts_to_address_book(&snapshot.contacts);
         last_attempt.set(Some(revision));
-        repo.dispatch(ClientCommand::ImportAddressBook(entries));
+        repo.dispatch(ClientCommand::AddressBook {
+            account,
+            action: crangram_client::AddressBookAction::SyncDevice(entries),
+        });
     });
 }
 
