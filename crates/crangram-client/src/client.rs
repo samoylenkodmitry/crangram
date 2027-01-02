@@ -1413,7 +1413,7 @@ pub(crate) enum PendingRpc {
         change: group_call_stream::CommentChange,
     },
     GetGroupCallRtmpUrl {
-        call_id: Option<i64>,
+        target: crate::RtmpTarget,
         action: crate::RtmpUrlAction,
     },
     Push(push::Change),
@@ -1792,6 +1792,7 @@ pub struct TelegramClient {
     pub(crate) chat_group_calls: HashMap<i64, crate::GroupCallRef>,
     pub(crate) group_call: crate::GroupCallState,
     pub(crate) group_call_seq: u64,
+    rtmp: group_call_stream::rtmp::State,
     broadcast: broadcast::Discovery,
     conference: Option<conference::Visit>,
     room_audio: Option<room_audio::Session>,
@@ -2305,6 +2306,7 @@ impl TelegramClient {
             chat_group_calls: HashMap::new(),
             group_call: crate::GroupCallState::default(),
             group_call_seq: 0,
+            rtmp: group_call_stream::rtmp::State::default(),
             broadcast: broadcast::Discovery::default(),
             conference: None,
             room_audio: None,
@@ -2605,6 +2607,7 @@ impl TelegramClient {
                 }
             }
             ClientCommand::Interrupted => {
+                group_call_stream::rtmp::clear(self);
                 room_audio::mute(self);
                 voip::stop_screen(self);
                 room_audio::screen_share::stop(self);
@@ -3467,11 +3470,11 @@ impl TelegramClient {
             ClientCommand::ModerateLiveComment(review) => {
                 group_call_stream::moderation::submit(self, review)
             }
-            ClientCommand::LoadGroupCallRtmpUrl(action) => {
-                group_call_stream::handle_load_rtmp_url(self, action);
+            ClientCommand::LoadGroupCallRtmpUrl { target, action } => {
+                group_call_stream::rtmp::load(self, target, action)
             }
-            ClientCommand::SetGroupCallRtmpKeyVisibility(visibility) => {
-                group_call_stream::handle_set_rtmp_key_visibility(self, visibility);
+            ClientCommand::SetGroupCallRtmpKeyVisibility { target, visibility } => {
+                group_call_stream::rtmp::visibility(self, target, visibility)
             }
             ClientCommand::UpdateProfile {
                 first_name,
@@ -5258,6 +5261,7 @@ impl TelegramClient {
                 self.mark_dirty_slices(dirty);
             }
         }
+        group_call_stream::rtmp::discard_stale(self);
         voice_recorder::tick(self);
 
         voip::tick_active_call(self, now_ms);
@@ -6754,8 +6758,8 @@ impl TelegramClient {
             PendingRpc::RoomComment { call, change } => {
                 group_call_stream::on_comment_result(self, call, change, body, now_ms);
             }
-            PendingRpc::GetGroupCallRtmpUrl { call_id, action } => {
-                group_call_stream::on_load_rtmp_url_result(self, call_id, action, body);
+            PendingRpc::GetGroupCallRtmpUrl { target, action } => {
+                group_call_stream::rtmp::received(self, target, action, body);
             }
             PendingRpc::Push(change) => {
                 push::result(self, change, Some(body));
@@ -7776,14 +7780,12 @@ impl TelegramClient {
             | PendingRpc::ExportGroupCallInvite { .. }
             | PendingRpc::ToggleGroupCallSettings { .. }
             | PendingRpc::StartScheduledGroupCall { .. }
-            | PendingRpc::ToggleGroupCallStartSubscription { .. }
-            | PendingRpc::GetGroupCallRtmpUrl { .. } => {
-                if let Some(ref mut room) = self.group_call.room
-                    && let Some(ref mut rtmp) = room.rtmp
-                {
-                    rtmp.loading = false;
-                }
+            | PendingRpc::ToggleGroupCallStartSubscription { .. } => {
                 group_calls::on_group_call_error(self, &error);
+                return;
+            }
+            PendingRpc::GetGroupCallRtmpUrl { target, .. } => {
+                group_call_stream::rtmp::failed(self, target, format_rpc_error(&error));
                 return;
             }
             PendingRpc::GetWebPage { seq, requested_url } => {

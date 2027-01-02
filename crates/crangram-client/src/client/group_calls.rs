@@ -81,6 +81,7 @@ pub(crate) fn handle_open_sheet(c: &mut TelegramClient, chat: ChatId) {
 }
 
 fn clear_room(c: &mut TelegramClient) {
+    super::group_call_stream::rtmp::clear(c);
     recording::detach(c);
     super::room_audio::stop(c);
     super::conference::clear(c);
@@ -89,6 +90,7 @@ fn clear_room(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_close_sheet(c: &mut TelegramClient) {
+    super::group_call_stream::rtmp::clear(c);
     if c.group_call.open {
         recording::detach(c);
         if c.group_call.audio.is_some() && c.conference.is_none() {
@@ -1138,6 +1140,7 @@ pub(crate) fn on_live_participants_update(
 }
 
 pub(crate) fn on_disconnect(c: &mut TelegramClient) {
+    super::group_call_stream::rtmp::clear(c);
     if c.room_audio.is_some() {
         super::room_audio::stop(c);
         c.group_connection = None;
@@ -1164,6 +1167,7 @@ pub(crate) fn on_disconnect(c: &mut TelegramClient) {
 }
 
 pub(crate) fn clear_state(c: &mut TelegramClient) {
+    super::group_call_stream::rtmp::clear(c);
     super::room_audio::stop(c);
     super::conference::clear(c);
     super::broadcast::cancel(c);
@@ -1287,6 +1291,9 @@ fn apply_tl_call_to_room(room: &mut ActiveGroupCall, gc: &types::GroupCall) {
     if !gc.min {
         room.join_muted = gc.join_muted;
         room.can_manage = gc.can_change_join_muted || gc.creator;
+        if !room.can_manage {
+            room.rtmp = None;
+        }
         room.schedule_subscribed = gc.schedule_start_subscribed;
         room.stream_dc_id = stream_dc(gc);
         if gc.invite_link.is_some() {

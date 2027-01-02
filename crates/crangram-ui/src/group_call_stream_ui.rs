@@ -2,8 +2,8 @@
 
 mod moderation;
 use crangram_client::{
-    ActiveGroupCall, GroupCallCommentItem, GroupCallKind, GroupCallSettingsAction,
-    LiveCommentPolicy, RoomMessagesPolicy, RtmpKeyVisibility, RtmpUrlAction,
+    ActiveGroupCall, GroupCallCommentItem, GroupCallSettingsAction, LiveCommentPolicy,
+    RoomMessagesPolicy, RtmpField, RtmpKeyVisibility, RtmpUrlAction,
 };
 use cranpose::{
     prelude::{
@@ -277,13 +277,33 @@ pub(crate) fn ExternalRtmpBroadcastCard(
     vm: Handle<GroupCallViewModel>,
     palette: CrangramPalette,
 ) {
-    if room.kind != GroupCallKind::LiveStream && !room.rtmp_stream && room.rtmp.is_none() {
+    let Some(target) = room.rtmp_target() else {
         return;
-    }
+    };
+    key(target, move || {
+        BroadcastControls(target, room.rtmp.clone(), busy, vm, palette)
+    });
+}
+
+#[composable]
+fn BroadcastControls(
+    target: crangram_client::RtmpTarget,
+    rtmp: Option<crangram_client::GroupCallRtmpConfig>,
+    busy: bool,
+    vm: Handle<GroupCallViewModel>,
+    palette: CrangramPalette,
+) {
+    let confirming = rememberMutableStateOf(|| false);
+    crate::widgets::ConfirmActionDialog(
+        confirming,
+        "group-call-rtmp-revoke",
+        "Replace this stream key? Encoders that use the old key will need the new key to broadcast.",
+        "Replace stream key",
+        palette,
+        move || vm.get().on_load_rtmp_url(target, RtmpUrlAction::Revoke),
+    );
     let copied_url = rememberMutableStateOf(|| false);
     let copied_key = rememberMutableStateOf(|| false);
-    let rtmp = room.rtmp;
-    let can_manage = room.can_manage;
 
     Column(
         Modifier::empty()
@@ -321,7 +341,7 @@ pub(crate) fn ExternalRtmpBroadcastCard(
                         palette.accent_text,
                         !rtmp_loading && !busy,
                         Modifier::empty().test_tag("group-call-rtmp-fetch"),
-                        move || vm.get().on_load_rtmp_url(RtmpUrlAction::Fetch),
+                        move || vm.get().on_load_rtmp_url(target, RtmpUrlAction::Fetch),
                     );
                 },
             );
@@ -331,11 +351,15 @@ pub(crate) fn ExternalRtmpBroadcastCard(
                 } else {
                     cfg.url.clone()
                 };
-                let key_display = cfg.display_key().to_owned();
+                let ready = cfg.key_ready && !cfg.loading;
                 let is_revealed = cfg.visibility == RtmpKeyVisibility::Revealed;
-                let raw_url = cfg.url.clone();
-                let raw_key = cfg.stream_key.clone();
-                let loading = cfg.loading;
+                let key_display = if !ready {
+                    "Not loaded".to_owned()
+                } else {
+                    vm.get()
+                        .rtmp_value(target, RtmpField::VisibleKey)
+                        .unwrap_or_else(|| "••••••••••••".to_owned())
+                };
 
                 TextWithOptions(
                     format!("Server URL: {url_display}"),
@@ -355,7 +379,6 @@ pub(crate) fn ExternalRtmpBroadcastCard(
                         .main_axis_spacing(6.0)
                         .cross_axis_spacing(6.0),
                     move || {
-                        let copy_url = raw_url.clone();
                         PillButtonEnabled(
                             if copied_url.get() {
                                 "URL Copied"
@@ -365,28 +388,33 @@ pub(crate) fn ExternalRtmpBroadcastCard(
                             .to_owned(),
                             palette.surface_elevated,
                             palette.accent_text,
-                            !copy_url.is_empty(),
+                            ready,
                             Modifier::empty().test_tag("group-call-rtmp-copy-url"),
                             move || {
-                                cranpose::clipboard_session::clipboard_write_text(&copy_url);
-                                copied_url.set(true);
+                                if let Some(value) = vm.get().rtmp_value(target, RtmpField::Server)
+                                {
+                                    cranpose::clipboard_session::clipboard_write_text(&value);
+                                    copied_url.set(true);
+                                }
                             },
                         );
-                        let copy_key = raw_key.clone();
                         PillButtonEnabled(
                             if copied_key.get() {
-                                "Key Copied (Hidden)"
+                                "Key Copied"
                             } else {
                                 "Copy Key"
                             }
                             .to_owned(),
                             palette.accent_soft,
                             palette.accent_text,
-                            !copy_key.is_empty(),
+                            ready,
                             Modifier::empty().test_tag("group-call-rtmp-copy-key"),
                             move || {
-                                cranpose::clipboard_session::clipboard_write_text(&copy_key);
-                                copied_key.set(true);
+                                if let Some(value) = vm.get().rtmp_value(target, RtmpField::CopyKey)
+                                {
+                                    cranpose::clipboard_session::clipboard_write_text(&value);
+                                    copied_key.set(true);
+                                }
                             },
                         );
                         PillButtonEnabled(
@@ -398,26 +426,27 @@ pub(crate) fn ExternalRtmpBroadcastCard(
                             .to_owned(),
                             palette.surface_elevated,
                             palette.text_primary,
-                            !raw_key.is_empty(),
+                            ready,
                             Modifier::empty().test_tag("group-call-rtmp-reveal"),
                             move || {
-                                vm.get().on_set_rtmp_key_visibility(if is_revealed {
-                                    RtmpKeyVisibility::Masked
-                                } else {
-                                    RtmpKeyVisibility::Revealed
-                                });
+                                vm.get().on_set_rtmp_key_visibility(
+                                    target,
+                                    if is_revealed {
+                                        RtmpKeyVisibility::Masked
+                                    } else {
+                                        RtmpKeyVisibility::Revealed
+                                    },
+                                );
                             },
                         );
-                        if can_manage {
-                            PillButtonEnabled(
-                                "Revoke Key".to_owned(),
-                                palette.surface_elevated,
-                                palette.danger_red,
-                                !loading && !busy,
-                                Modifier::empty().test_tag("group-call-rtmp-revoke"),
-                                move || vm.get().on_load_rtmp_url(RtmpUrlAction::Revoke),
-                            );
-                        }
+                        PillButtonEnabled(
+                            "Revoke Key".to_owned(),
+                            palette.surface_elevated,
+                            palette.danger_red,
+                            ready && !busy,
+                            Modifier::empty().test_tag("group-call-rtmp-revoke"),
+                            move || confirming.set(true),
+                        );
                     },
                 );
             } else {

@@ -463,7 +463,8 @@ fn check_comment_controls(admin: bool) {
             ],
             rtmp: Some(GroupCallRtmpConfig {
                 url: "rtmps://dc4-1.rtmp.t.me/s/".into(),
-                stream_key: "SUPER_SECRET_STREAM_KEY_999".into(),
+                key_ready: true,
+                revision: 1,
                 visibility: RtmpKeyVisibility::Masked,
                 loading: false,
                 revoked_count: 0,
@@ -488,6 +489,7 @@ fn check_comment_controls(admin: bool) {
     robot.wait_for_motion();
 
     if !admin {
+        assert!(!robot.find_by_tag("group-call-rtmp-card").exists());
         assert!(!robot.find_by_tag("group-call-comment-delete-12").exists());
         assert!(cmds.borrow().iter().any(|cmd| matches!(cmd,
             ClientCommand::DeleteGroupCallComments { call, message_ids, moderation: GroupCallCommentModeration::DeleteOnly }
@@ -526,12 +528,22 @@ fn check_comment_controls(admin: bool) {
     robot
         .find_by_text("Stream Key: ••••••••••••")
         .assert_exists();
-    // Raw secret stream key MUST NOT appear in rendered UI while masked.
-    assert!(!robot.find_by_text("SUPER_SECRET_STREAM_KEY_999").exists());
 
     scroll_to(&mut robot, "group-call-rtmp-reveal", 700.0);
-    robot.find_by_tag("group-call-rtmp-reveal").click();
-    robot.find_by_tag("group-call-rtmp-revoke").click();
+    assert!(robot.find_by_tag("group-call-rtmp-reveal").click());
+    assert!(robot.find_by_tag("group-call-rtmp-revoke").click());
+    robot.wait_for_motion();
+    robot
+        .find_by_tag("group-call-rtmp-revoke-dialog")
+        .assert_exists();
+    assert!(!cmds.borrow().iter().any(|cmd| matches!(
+        cmd,
+        ClientCommand::LoadGroupCallRtmpUrl {
+            action: RtmpUrlAction::Revoke,
+            ..
+        }
+    )));
+    assert!(robot.find_by_text("Replace stream key").click());
     robot.wait_for_motion();
 
     let dispatched = cmds.borrow();
@@ -545,11 +557,11 @@ fn check_comment_controls(admin: bool) {
     )));
     assert!(dispatched.iter().any(|c| matches!(
         c,
-        ClientCommand::SetGroupCallRtmpKeyVisibility(RtmpKeyVisibility::Revealed)
+        ClientCommand::SetGroupCallRtmpKeyVisibility{target,visibility:RtmpKeyVisibility::Revealed} if target.call.id==300_001 && target.revision==Some(1)
     )));
     assert!(dispatched.iter().any(|c| matches!(
         c,
-        ClientCommand::LoadGroupCallRtmpUrl(RtmpUrlAction::Revoke)
+        ClientCommand::LoadGroupCallRtmpUrl{target,action:RtmpUrlAction::Revoke} if target.call.id==300_001 && target.revision==Some(1)
     )));
 }
 

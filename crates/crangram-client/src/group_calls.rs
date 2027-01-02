@@ -321,8 +321,10 @@ pub enum RtmpKeyVisibility {
 pub struct GroupCallRtmpConfig {
     /// RTMP server URL (for example `rtmps://dc4-1.rtmp.t.me/s/`).
     pub url: String,
-    /// Secret stream key kept masked by default in the UI.
-    pub stream_key: String,
+    /// Identifies the current request across refreshes and panel visits.
+    pub revision: u64,
+    /// True after Telegram has provided a key. Snapshots never contain the key.
+    pub key_ready: bool,
     /// Current visibility setting (`Masked` by default).
     pub visibility: RtmpKeyVisibility,
     /// Whether `phone.getGroupCallStreamRtmpUrl` is currently in flight.
@@ -331,18 +333,26 @@ pub struct GroupCallRtmpConfig {
     pub revoked_count: u32,
 }
 
-impl GroupCallRtmpConfig {
-    /// Returns the masked placeholder or the raw stream key only when explicitly revealed.
-    #[must_use]
-    pub fn display_key(&self) -> &str {
-        if self.stream_key.is_empty() {
-            "Not loaded"
-        } else if self.visibility == RtmpKeyVisibility::Revealed {
-            &self.stream_key
-        } else {
-            "••••••••••••"
-        }
-    }
+/// The room and request from which a broadcast control was opened.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct RtmpTarget {
+    /// Telegram call reference.
+    pub call: GroupCallRef,
+    /// Owner of the broadcast.
+    pub chat: ChatId,
+    /// Current credentials, absent until the first request.
+    pub revision: Option<u64>,
+}
+
+/// Purpose of a current-host lookup.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RtmpField {
+    /// Copy the server URL.
+    Server,
+    /// Copy on an explicit tap while the field remains masked.
+    CopyKey,
+    /// Read for display only after a successful Reveal action.
+    VisibleKey,
 }
 
 /// Live broadcast / replay stream channel metadata (`groupCallStreamChannel`, `C02`).
@@ -422,6 +432,26 @@ pub struct ActiveGroupCall {
 }
 
 impl ActiveGroupCall {
+    /// Returns the current RTMP controls for hosts of an eligible broadcast.
+    #[must_use]
+    pub fn rtmp_target(&self) -> Option<RtmpTarget> {
+        if !self.can_manage
+            || self.kind == GroupCallKind::Conference
+            || (self.kind != GroupCallKind::LiveStream && !self.rtmp_stream)
+        {
+            return None;
+        }
+        let chat = self.chat?;
+        if !matches!(chat, ChatId::Group(_) | ChatId::Channel(_)) {
+            return None;
+        }
+        Some(RtmpTarget {
+            call: self.call_ref,
+            chat,
+            revision: self.rtmp.as_ref().map(|cfg| cfg.revision),
+        })
+    }
+
     /// Whether a joined viewer can start playback from this room.
     #[must_use]
     pub fn can_watch_broadcast(&self) -> bool {

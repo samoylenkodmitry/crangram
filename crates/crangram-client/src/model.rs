@@ -3543,9 +3543,19 @@ pub enum ClientCommand {
     /// Applies a reviewed action to the same stream and participant.
     ModerateLiveComment(crate::LiveCommentRemoval),
     /// Fetches or rotates external RTMP stream credentials (`phone.getGroupCallStreamRtmpUrl`, `L885`).
-    LoadGroupCallRtmpUrl(crate::RtmpUrlAction),
+    LoadGroupCallRtmpUrl {
+        /// Original broadcast and current request.
+        target: crate::RtmpTarget,
+        /// Read or replace the stream key.
+        action: crate::RtmpUrlAction,
+    },
     /// Toggles local masked vs revealed visibility of the RTMP stream key (`L885`).
-    SetGroupCallRtmpKeyVisibility(crate::RtmpKeyVisibility),
+    SetGroupCallRtmpKeyVisibility {
+        /// Original broadcast and credential revision.
+        target: crate::RtmpTarget,
+        /// Reveal or conceal the field.
+        visibility: crate::RtmpKeyVisibility,
+    },
     /// Clears only completed cloud media unique to the reviewed account and chat.
     ClearChatCache {
         /// Account that owned the storage report at confirmation.

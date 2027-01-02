@@ -1045,6 +1045,16 @@ fn check_stream_comments(admin: bool) {
         s.client.tick();
         assert!(!s.client.snapshot_ref().group_call.busy);
         assert_eq!(removals.load(Ordering::SeqCst), 0);
+        assert!(
+            s.client
+                .snapshot_ref()
+                .group_call
+                .room
+                .as_ref()
+                .expect("room")
+                .rtmp_target()
+                .is_none()
+        );
         return;
     }
     assert!(s.tick_until(|c| {
@@ -1056,48 +1066,86 @@ fn check_stream_comments(admin: bool) {
     }));
     assert_eq!(removals.load(Ordering::SeqCst), 1);
 
-    // Fetch RTMP credentials: must remain masked by default, reveal only on explicit command, and re-mask on revoke.
+    use crangram_client::{RtmpField, TelegramClient};
+    use cranpose_services::{LifecycleState, dispatch_lifecycle_state};
+    let original = cranpose_services::current_lifecycle_state();
+    dispatch_lifecycle_state(LifecycleState::Resumed);
+    let panel = |client: &TelegramClient| {
+        client
+            .snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .and_then(|room| room.rtmp_target())
+            .expect("active host panel")
+    };
+    let fetch = panel(&s.client);
+    s.client.dispatch(ClientCommand::LoadGroupCallRtmpUrl {
+        target: fetch,
+        action: RtmpUrlAction::Fetch,
+    });
+    assert!(s.tick_until(
+        |c| c.rtmp_value(panel(c), RtmpField::Server) == Some("rtmps://dc4-1.rtmp.t.me/s/")
+    ));
+    let loaded = panel(&s.client);
+    assert_ne!(fetch, loaded);
+    assert_eq!(s.client.rtmp_value(loaded, RtmpField::VisibleKey), None);
+    assert_eq!(
+        s.client.rtmp_value(loaded, RtmpField::CopyKey),
+        Some("secret_key_initial_v1")
+    );
     s.client
-        .dispatch(ClientCommand::LoadGroupCallRtmpUrl(RtmpUrlAction::Fetch));
-    assert!(s.tick_until(|c| {
-        c.snapshot_ref()
+        .dispatch(ClientCommand::SetGroupCallRtmpKeyVisibility {
+            target: loaded,
+            visibility: RtmpKeyVisibility::Revealed,
+        });
+    assert!(s.tick_until(
+        |c| c.rtmp_value(loaded, RtmpField::VisibleKey) == Some("secret_key_initial_v1")
+    ));
+    assert!(!format!("{:?}", s.client.snapshot_ref().group_call).contains("secret_key_initial_v1"));
+    s.client.dispatch(ClientCommand::LoadGroupCallRtmpUrl {
+        target: loaded,
+        action: RtmpUrlAction::Revoke,
+    });
+    assert_eq!(s.client.rtmp_value(loaded, RtmpField::CopyKey), None);
+    assert!(s.tick_until(
+        |c| c.rtmp_value(panel(c), RtmpField::CopyKey) == Some("secret_key_rotated_v2")
+    ));
+    let rotated = panel(&s.client);
+    assert_ne!(loaded, rotated);
+    assert_eq!(s.client.rtmp_value(rotated, RtmpField::VisibleKey), None);
+    assert!(
+        s.client
+            .snapshot_ref()
             .group_call
             .room
             .as_ref()
             .and_then(|r| r.rtmp.as_ref())
-            .is_some_and(|cfg| {
-                cfg.url == "rtmps://dc4-1.rtmp.t.me/s/"
-                    && cfg.display_key() == "••••••••••••"
-                    && cfg.visibility == RtmpKeyVisibility::Masked
-            })
-    }));
-    s.client
-        .dispatch(ClientCommand::SetGroupCallRtmpKeyVisibility(
-            RtmpKeyVisibility::Revealed,
-        ));
-    assert!(s.tick_until(|c| {
-        c.snapshot_ref()
-            .group_call
-            .room
-            .as_ref()
-            .and_then(|r| r.rtmp.as_ref())
-            .is_some_and(|cfg| cfg.display_key() == "secret_key_initial_v1")
-    }));
-    s.client
-        .dispatch(ClientCommand::LoadGroupCallRtmpUrl(RtmpUrlAction::Revoke));
-    assert!(s.tick_until(|c| {
-        c.snapshot_ref()
-            .group_call
-            .room
-            .as_ref()
-            .and_then(|r| r.rtmp.as_ref())
-            .is_some_and(|cfg| {
-                cfg.stream_key == "secret_key_rotated_v2"
-                    && cfg.display_key() == "••••••••••••"
-                    && cfg.revoked_count == 1
-            })
-    }));
+            .is_some_and(|cfg| cfg.key_ready
+                && cfg.visibility == RtmpKeyVisibility::Masked
+                && cfg.revoked_count == 1)
+    );
+    s.client.dispatch(ClientCommand::LoadGroupCallRtmpUrl {
+        target: loaded,
+        action: RtmpUrlAction::Revoke,
+    });
+    s.client.tick();
     assert_eq!(lock(&rtmp_revokes).as_slice(), &[false, true]);
+    let gate = s.client.app_lock();
+    gate.set_pin(None, "321098").expect("enable local test PIN");
+    gate.lock_now();
+    assert_eq!(s.client.rtmp_value(rotated, RtmpField::CopyKey), None);
+    gate.unlock_with_pin("321098").expect("unlock");
+    assert_eq!(s.client.rtmp_value(rotated, RtmpField::CopyKey), None);
+    s.client.tick();
+    assert_eq!(panel(&s.client).revision, None);
+    let next = panel(&s.client);
+    s.client.dispatch(ClientCommand::LoadGroupCallRtmpUrl {
+        target: next,
+        action: RtmpUrlAction::Fetch,
+    });
+    assert!(s.tick_until(|c| c.rtmp_value(panel(c), RtmpField::CopyKey).is_some()));
+    let before_demotion = panel(&s.client);
     let mut call = lock(&changed).take().expect("loaded room");
     if let enums::GroupCall::GroupCall(info) = &mut call {
         info.version += 1;
@@ -1131,8 +1179,13 @@ fn check_stream_comments(admin: bool) {
             .group_call
             .room
             .as_ref()
-            .is_some_and(|room| !room.can_manage)
+            .is_some_and(|room| !room.can_manage && room.rtmp.is_none())
     );
+    assert_eq!(
+        s.client.rtmp_value(before_demotion, RtmpField::CopyKey),
+        None
+    );
+    dispatch_lifecycle_state(original);
     assert!(!s.client.snapshot_ref().group_call.busy);
     assert_eq!(removals.load(Ordering::SeqCst), 1);
     assert_eq!(

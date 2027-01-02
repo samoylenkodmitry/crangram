@@ -160,8 +160,8 @@ pub use group_calls::{
     GroupCallScreenShareAction, GroupCallScreenShareAction as ScreenShareAction,
     GroupCallSettingsAction, GroupCallState, GroupCallStreamChannelView, GroupScreenShare,
     GroupScreenShare as ScreenShareState, JoinMutedPolicy, LiveCommentPolicy, LiveCommentRemoval,
-    LiveCommentScope, LiveCommentSource, RoomMessagesPolicy, RtmpKeyVisibility, RtmpUrlAction,
-    ScheduledReminderAction, VideoOrientation,
+    LiveCommentScope, LiveCommentSource, RoomMessagesPolicy, RtmpField, RtmpKeyVisibility,
+    RtmpTarget, RtmpUrlAction, ScheduledReminderAction, VideoOrientation,
 };
 mod cdn;
 mod channel_direct_messages;

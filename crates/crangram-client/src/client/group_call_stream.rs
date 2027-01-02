@@ -2,6 +2,7 @@
 
 pub(super) mod moderation;
 pub(super) mod policy;
+pub(super) mod rtmp;
 
 use crangram_tl::{
     TlDeserialize,
@@ -15,7 +16,7 @@ use super::{
 };
 use crate::{
     DirtySlices, GroupCallCommentItem, GroupCallCommentModeration, GroupCallRef,
-    GroupCallRtmpConfig, RtmpKeyVisibility, RtmpUrlAction, updates::peer_to_chat_id,
+    updates::peer_to_chat_id,
 };
 
 pub(super) const MAX_LIVE_COMMENTS: usize = 120;
@@ -179,107 +180,6 @@ pub(crate) fn on_comment_result(
         }
     }
     c.mark_dirty_slices(DirtySlices::CALL);
-}
-
-pub(crate) fn handle_load_rtmp_url(c: &mut TelegramClient, action: RtmpUrlAction) {
-    if !c.link.is_ready() {
-        set_error(c, "Reconnect to load external RTMP stream credentials");
-        return;
-    }
-    let target_chat = c
-        .group_call
-        .room
-        .as_ref()
-        .and_then(|r| r.chat)
-        .or(c.group_call.target_chat);
-    let Some(chat) = target_chat else {
-        set_error(c, "Open a channel or group broadcast to configure RTMP");
-        return;
-    };
-    let Some(peer) = c.input_peer_for(chat) else {
-        set_error(c, "Broadcast peer is unavailable");
-        return;
-    };
-    let call_id = c.group_call.room.as_ref().map(|r| r.call_ref.id);
-    if let Some(ref mut room) = c.group_call.room {
-        let cfg = room.rtmp.get_or_insert_with(GroupCallRtmpConfig::default);
-        cfg.loading = true;
-    }
-    c.group_call.error = None;
-    c.group_call.status_message = None;
-    let req = functions::phone::GetGroupCallStreamRtmpUrl {
-        live_story: false,
-        peer,
-        revoke: action.revoke(),
-    };
-    if let Err(reason) = tracked_rpc(
-        &mut c.link,
-        &mut c.pending_rpcs,
-        &req,
-        PendingRpc::GetGroupCallRtmpUrl { call_id, action },
-    ) {
-        if let Some(ref mut room) = c.group_call.room
-            && let Some(ref mut cfg) = room.rtmp
-        {
-            cfg.loading = false;
-        }
-        c.group_call.error = Some(reason);
-    }
-    c.mark_dirty_slices(DirtySlices::CALL);
-}
-
-pub(crate) fn on_load_rtmp_url_result(
-    c: &mut TelegramClient,
-    call_id: Option<i64>,
-    action: RtmpUrlAction,
-    body: &[u8],
-) {
-    let Ok(rtmp) = types::phone::GroupCallStreamRtmpUrl::from_bytes(body) else {
-        if let Some(ref mut room) = c.group_call.room
-            && let Some(ref mut cfg) = room.rtmp
-        {
-            cfg.loading = false;
-        }
-        set_error(c, "Failed to decode RTMP stream credentials");
-        return;
-    };
-    if let Some(ref mut room) = c.group_call.room
-        && (call_id.is_none() || Some(room.call_ref.id) == call_id)
-    {
-        let prev_revoked = room.rtmp.as_ref().map_or(0, |r| r.revoked_count);
-        room.rtmp_stream = true;
-        room.rtmp = Some(GroupCallRtmpConfig {
-            url: rtmp.url,
-            stream_key: rtmp.key,
-            // Always return to masked visibility after fetch or key rotation.
-            visibility: RtmpKeyVisibility::Masked,
-            loading: false,
-            revoked_count: if action.revoke() {
-                prev_revoked.saturating_add(1)
-            } else {
-                prev_revoked
-            },
-        });
-        c.group_call.status_message = Some(if action.revoke() {
-            "Stream key revoked and rotated (masked)".into()
-        } else {
-            "RTMP stream server ready (key masked)".into()
-        });
-    }
-    c.mark_dirty_slices(DirtySlices::CALL);
-}
-
-pub(crate) fn handle_set_rtmp_key_visibility(
-    c: &mut TelegramClient,
-    visibility: RtmpKeyVisibility,
-) {
-    if let Some(ref mut room) = c.group_call.room
-        && let Some(ref mut rtmp) = room.rtmp
-        && rtmp.visibility != visibility
-    {
-        rtmp.visibility = visibility;
-        c.mark_dirty_slices(DirtySlices::CALL);
-    }
 }
 
 fn comment_list(
