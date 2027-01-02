@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use crangram_client::{
     ChatId, ClientCommand, ContactShareDraft, LiveLocationAction, LocationShareDraft,
-    LocationShareMode, MessageAttachment, VenueShareDraft,
+    LocationShareMode, MessageAttachment, VenueShareDraft, client::DeviceLocationState,
 };
 use crangram_tl::{
     TlDeserialize, TlSerialize,
@@ -109,6 +109,18 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
     let fail_stop_dc = Arc::clone(&fail_next_stop);
 
     let mut app = SignedIn::new(move |data| {
+        if crangram_tl::api::functions::messages::GetDialogs::from_bytes(data).is_ok() {
+            return Reply::Result(
+                types::messages::Dialogs {
+                    topics: None,
+                    dialogs: vec![],
+                    messages: vec![],
+                    chats: vec![],
+                    users: vec![],
+                }
+                .to_bytes(),
+            );
+        }
         if GetHistory::from_bytes(data).is_ok() {
             let now = unix_time_secs() as i32;
             return Reply::Result(
@@ -117,6 +129,7 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
                         live_geo_message(501, true, now - 60, 44.8125, 20.4612, 3_600),
                         live_geo_message(502, false, now - 60, 48.8566, 2.3522, 900),
                         live_geo_message(503, true, now - 7_200, 12.3456, 78.9012, 3_600),
+                        live_geo_message(504, true, now - 60, 45.0, 22.0, 3600),
                     ],
                     topics: vec![],
                     chats: vec![],
@@ -186,7 +199,7 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
     let chat = ChatId::User(42);
     app.client.dispatch(ClientCommand::OpenChat(Some(chat)));
     app.client.tick();
-    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 3));
+    assert!(app.tick_until(|c| c.snapshot_ref().active_messages.len() == 4));
 
     // 1. Validation blocks bad coordinates, out-of-range period, and empty contact fields with zero RPC.
     app.client
@@ -287,12 +300,20 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
     ));
 
     // 3. Incoming live location (502) and expired outgoing live location (503) cannot be updated or stopped (zero RPC).
+    let account = app
+        .client
+        .snapshot_ref()
+        .accounts
+        .active_account
+        .expect("signed in");
     app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        account,
         chat,
         message_id: 502,
         action: LiveLocationAction::Stop,
     });
     app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        account,
         chat,
         message_id: 503,
         action: LiveLocationAction::Update {
@@ -303,6 +324,7 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
         },
     });
     app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        account,
         chat,
         message_id: 503,
         action: LiveLocationAction::Stop,
@@ -314,6 +336,7 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
 
     // 4. Live coordinate update sends EditMessage(stopped=false) and updates coordinates after confirmation.
     app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        account,
         chat,
         message_id: 501,
         action: LiveLocationAction::Update {
@@ -339,12 +362,20 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
 
     // 5. Failed Stop preserves active live state (period_secs stays 3600).
     app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        account,
         chat,
         message_id: 501,
         action: LiveLocationAction::Stop,
     });
     app.client.tick();
-    assert!(app.tick_until(|c| c.snapshot_ref().status_banner.is_some()));
+    assert!(app.tick_until(
+        |c| c.device_locations().state(account, chat, 501) == Some(DeviceLocationState::Retry)
+    ));
+    assert!(
+        !app.client
+            .device_locations()
+            .allows(account, chat, 501, unix_time_secs() as i64)
+    );
     let still_live = app
         .client
         .snapshot_ref()
@@ -362,6 +393,7 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
 
     // 6. Confirmed Stop sends InputGeoPoint::Empty + stopped=true and transitions period_secs -> 0.
     app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        account,
         chat,
         message_id: 501,
         action: LiveLocationAction::Stop,
@@ -385,6 +417,7 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
 
     // 7. Repeat Stop on already stopped live location is a no-op.
     app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        account,
         chat,
         message_id: 501,
         action: LiveLocationAction::Stop,
@@ -394,6 +427,36 @@ fn contact_and_location_sending_live_updates_and_stop_lifecycle() {
     }
     assert_eq!(lock(&edit_calls).len(), 3);
     check_device_permission(&mut app, chat, || lock(&edit_calls).len());
+    assert_eq!(lock(&edit_calls).last(), Some(&(602, true, None)));
+
+    // The app closes before an earlier edit receives its reply. A second restart
+    // occurs while offline. Neither restart can convert a stop to a GPS receipt.
+    app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        account,
+        chat,
+        message_id: 504,
+        action: LiveLocationAction::Extend { period_secs: 7200 },
+    });
+    app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        account,
+        chat,
+        message_id: 504,
+        action: LiveLocationAction::Stop,
+    });
+    app.client = crangram_client::TelegramClient::new();
+    assert_eq!(
+        app.client.device_locations().state(account, chat, 504),
+        Some(DeviceLocationState::Queued)
+    );
+    assert!(
+        !app.client
+            .device_locations()
+            .allows(account, chat, 504, unix_time_secs() as i64)
+    );
+    let before = lock(&edit_calls).len();
+    app.client = crangram_client::TelegramClient::new();
+    assert!(app.tick_until(|c| c.device_locations().state(account, chat, 504).is_none()));
+    assert_eq!(&lock(&edit_calls)[before..], &[(504, true, None)]);
 }
 
 fn check_device_permission(app: &mut SignedIn, chat: ChatId, count: impl Fn() -> usize) {
@@ -476,14 +539,42 @@ fn check_device_permission(app: &mut SignedIn, chat: ChatId, count: impl Fn() ->
         4,
         "only the locally confirmed message accepts a GPS edit"
     );
-    app.client.dispatch(ClientCommand::UpdateLiveLocation {
+    let stop = |owner| ClientCommand::UpdateLiveLocation {
+        account: owner,
         chat,
         message_id: 602,
         action: LiveLocationAction::Stop,
+    };
+    let other = crangram_client::AccountKey::new(account.env, account.user_id + 1);
+    app.client.dispatch(stop(other));
+    assert!(
+        app.client
+            .device_locations()
+            .allows(account, chat, 602, unix_time_secs() as i64)
+    );
+    app.client.dispatch(ClientCommand::UpdateLiveLocation {
+        account,
+        chat,
+        message_id: 602,
+        action: LiveLocationAction::Extend { period_secs: 7200 },
     });
+    app.client.dispatch(stop(account));
+    app.client.dispatch(stop(account));
     app.client.dispatch(send(602));
-    app.client.tick();
-    assert_eq!(count(), 5, "only the stop should reach Telegram");
+    let receipts = app.client.device_locations();
+    assert_eq!(
+        receipts.state(account, chat, 602),
+        Some(DeviceLocationState::Queued)
+    );
+    assert_eq!(receipts.active(account, unix_time_secs() as i64).count(), 0);
+    assert_eq!(receipts.shares(account, unix_time_secs() as i64).count(), 1);
+    assert_eq!(receipts.shares(other, unix_time_secs() as i64).count(), 0);
+    assert!(app.tick_until(|c| c.device_locations().state(account, chat, 602).is_none()));
+    assert_eq!(count(), 6, "one extension followed by one stop");
+    assert_eq!(
+        app.client.snapshot_ref().status_banner.as_deref(),
+        Some("Live location stopped")
+    );
 }
 
 pub(super) fn config_with_venue_bot(username: Option<&str>) -> Vec<u8> {

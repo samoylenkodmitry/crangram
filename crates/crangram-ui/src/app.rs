@@ -730,6 +730,7 @@ fn AuthorizedShell(
                         move || {
                             CallOverlaySlot(call_vm, CallPresentation::Minimized, colors);
                             GlobalAudioBar(media_vm, colors);
+                            crate::live_location_bar::LiveLocationBar(services, colors);
                         },
                     );
                 },

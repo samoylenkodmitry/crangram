@@ -576,6 +576,10 @@ fn live_location_proximity_alert_badge_cancel_and_expiry() {
     let now = unix_time_secs() as i32;
     let mut snap = conversation();
 
+    snap.accounts.active_account = Some(crangram_client::AccountKey::new(
+        crangram_mtproto::Environment::Production,
+        7,
+    ));
     let mut active_live = snap.active_messages[0].clone();
     active_live.id = 801;
     active_live.date = now - 60;

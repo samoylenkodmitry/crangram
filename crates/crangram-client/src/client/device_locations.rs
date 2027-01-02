@@ -11,13 +11,51 @@ use crate::{
     storage::{DEVICE_LOCATIONS, STORE_NAMESPACE, SessionRecord, account_blob_key},
 };
 
+/// State of a location share on this installation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DeviceLocationState {
+    /// Wait for a matching live server message before accessing GPS.
+    Checking,
+    /// This device may provide position updates while the share remains valid.
+    Active,
+    /// Updates are off. Send Stop on connection or after outstanding edits.
+    Queued,
+    /// Telegram has yet to confirm the Stop request.
+    Stopping,
+    /// Telegram failed to confirm Stop. The user can retry.
+    Retry,
+}
+
+impl DeviceLocationState {
+    /// A stop request always prevents further updates.
+    #[must_use]
+    pub fn stopping(self) -> bool {
+        matches!(self, Self::Queued | Self::Stopping | Self::Retry)
+    }
+}
+
+/// Account-scoped share metadata for the status bar. Contains no coordinates.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DeviceShare {
+    /// Recipient of the share.
+    pub chat: ChatId,
+    /// Server ID of the live message.
+    pub message_id: i64,
+    /// Expiration in Unix seconds. Pending stops remain visible until resolved.
+    pub deadline: Option<i64>,
+    /// Whether the client can still transmit positions.
+    pub state: DeviceLocationState,
+}
+
+type Entries = Vec<(i64, i64, i32, i32)>;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Receipt {
     chat: i64,
     id: i64,
     date: i32,
     period: i32,
-    verified: bool,
+    state: DeviceLocationState,
 }
 
 impl Receipt {
@@ -41,7 +79,10 @@ impl DeviceLocations {
     pub fn allows(&self, account: AccountKey, chat: ChatId, id: i64, now: i64) -> bool {
         self.owner == Some(account)
             && self.rows.iter().any(|row| {
-                row.verified && row.chat == chat.stable_key() && row.id == id && row.active(now)
+                row.state == DeviceLocationState::Active
+                    && row.chat == chat.stable_key()
+                    && row.id == id
+                    && row.active(now)
             })
     }
 
@@ -53,7 +94,11 @@ impl DeviceLocations {
     ) -> impl Iterator<Item = (ChatId, i64, i64, Option<i64>)> + '_ {
         self.rows
             .iter()
-            .filter(move |row| self.owner == Some(account) && row.verified && row.active(now))
+            .filter(move |row| {
+                self.owner == Some(account)
+                    && row.state == DeviceLocationState::Active
+                    && row.active(now)
+            })
             .filter_map(|row| {
                 let sent = i64::from(row.date);
                 Some((
@@ -65,28 +110,80 @@ impl DeviceLocations {
             })
     }
 
+    /// Looks up a share without transferring authorization across accounts.
+    #[must_use]
+    pub fn state(&self, account: AccountKey, chat: ChatId, id: i64) -> Option<DeviceLocationState> {
+        (self.owner == Some(account)).then_some(())?;
+        self.rows
+            .iter()
+            .find(|r| r.chat == chat.stable_key() && r.id == id)
+            .map(|r| r.state)
+    }
+
+    /// Lists active and unconfirmed shares for the account, including pending stops.
+    pub fn shares(&self, account: AccountKey, now: i64) -> impl Iterator<Item = DeviceShare> + '_ {
+        self.rows.iter().filter_map(move |row| {
+            if self.owner != Some(account) || (!row.state.stopping() && !row.active(now)) {
+                return None;
+            }
+            Some(DeviceShare {
+                chat: crate::storage::cloud_chat(row.chat)?,
+                message_id: row.id,
+                deadline: if row.state.stopping() {
+                    None
+                } else {
+                    crate::live_location_deadline(i64::from(row.date), row.period)
+                },
+                state: row.state,
+            })
+        })
+    }
+
     pub(super) fn restore(session: &SessionRecord) -> Self {
         let Some(owner) = session.account_key() else {
             return Self::default();
         };
         let key = account_blob_key(owner, DEVICE_LOCATIONS);
         let now = unix_time_secs() as i64;
-        let rows = blob_store()
+        let (shares, stops) = blob_store()
             .read(STORE_NAMESPACE, &key)
             .ok()
             .flatten()
-            .and_then(|bytes| serde_json::from_slice::<Vec<(i64, i64, i32, i32)>>(&bytes).ok())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(chat, id, date, period)| Receipt {
-                chat,
-                id,
-                date,
-                period,
-                verified: false,
+            .and_then(|bytes| {
+                serde_json::from_slice::<(Entries, Entries)>(&bytes)
+                    .ok()
+                    .or_else(|| {
+                        // Existing installations saved a bare list of active receipts.
+                        serde_json::from_slice::<Entries>(&bytes)
+                            .ok()
+                            .map(|shares| (shares, Vec::new()))
+                    })
             })
-            .filter(|r| r.active(now))
-            .collect();
+            .unwrap_or_default();
+        let mut rows = Vec::new();
+        for (entries, state) in [
+            (stops, DeviceLocationState::Queued),
+            (shares, DeviceLocationState::Checking),
+        ] {
+            for (chat, id, date, period) in entries {
+                let row = Receipt {
+                    chat,
+                    id,
+                    date,
+                    period,
+                    state,
+                };
+                if (state.stopping() || row.active(now))
+                    && i32::try_from(id).is_ok_and(|v| v > 0)
+                    && crate::storage::cloud_chat(chat).is_some()
+                    && !rows
+                        .iter()
+                        .any(|other: &Receipt| other.chat == chat && other.id == id)
+                {
+                    rows.push(row);
+                }
+            }
+        }
         Self {
             owner: Some(owner),
             rows: Arc::new(rows),
@@ -158,19 +255,30 @@ fn persist(c: &mut TelegramClient) {
     let key = account_blob_key(owner, DEVICE_LOCATIONS);
     let now = unix_time_secs() as i64;
     let rows = Arc::make_mut(&mut c.device_locations.rows);
-    rows.retain(|r| r.active(now));
+    rows.retain(|r| r.state.stopping() || r.active(now));
     let saved = if rows.is_empty() {
         crate::storage::remove_and_flush(&key).is_ok()
     } else {
-        let entries: Vec<_> = rows
-            .iter()
-            .map(|r| (r.chat, r.id, r.date, r.period))
-            .collect();
-        serde_json::to_vec(&entries)
-            .is_ok_and(|bytes| crate::storage::write_and_flush(&key, &bytes).is_ok())
+        let (mut shares, mut stops) = (Entries::new(), Entries::new());
+        for row in rows {
+            let entries = if row.state.stopping() {
+                &mut stops
+            } else {
+                &mut shares
+            };
+            entries.push((row.chat, row.id, row.date, row.period));
+        }
+        let payload = if stops.is_empty() {
+            serde_json::to_vec(&shares)
+        } else {
+            serde_json::to_vec(&(shares, stops))
+        };
+        payload.is_ok_and(|bytes| crate::storage::write_and_flush(&key, &bytes).is_ok())
     };
     if !saved {
         log::warn!("Could not persist device location receipts");
+        c.status_banner = Some("Could not save location changes on this device. Check your shares before closing CranGram.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
     }
     c.mark_dirty_slices(DirtySlices::MESSAGES);
 }
@@ -209,7 +317,7 @@ pub(super) fn confirmed(
         id: i64::from(id),
         date,
         period,
-        verified: false,
+        state: DeviceLocationState::Checking,
     };
     if !receipt.active(unix_time_secs() as i64) {
         return;
@@ -218,6 +326,12 @@ pub(super) fn confirmed(
         c.device_locations = DeviceLocations::restore(&c.session);
     }
     let rows = Arc::make_mut(&mut c.device_locations.rows);
+    if rows
+        .iter()
+        .any(|r| r.chat == receipt.chat && r.id == receipt.id && r.state.stopping())
+    {
+        return;
+    }
     rows.retain(|r| r.chat != receipt.chat || r.id != receipt.id);
     rows.push(receipt);
     persist(c);
@@ -246,15 +360,18 @@ pub(super) fn observe(c: &mut TelegramClient, chat: ChatId, msg: &ChatMessage) {
     else {
         return;
     };
+    if rows[index].state.stopping() && period > 0 {
+        return;
+    }
     if period <= 0 || !is_live_location_active(i64::from(msg.date), period, unix_time_secs() as i64)
     {
         change(c, chat, msg.id, 0);
         return;
     }
     let row = &rows[index];
-    if !row.verified || row.date != msg.date || period > row.period {
+    if row.state != DeviceLocationState::Active || row.date != msg.date || period > row.period {
         let row = &mut Arc::make_mut(rows)[index];
-        row.verified = true;
+        row.state = DeviceLocationState::Active;
         let changed = row.date != msg.date || period > row.period;
         row.date = msg.date;
         row.period = row.period.max(period);
@@ -275,17 +392,102 @@ pub(super) fn change(c: &mut TelegramClient, chat: ChatId, id: i64, period: i32)
         return;
     };
     // Stops are final. Ignore stale history that predates a confirmed extension.
-    if period <= 0 || period > rows[index].period {
+    if period <= 0 {
+        Arc::make_mut(rows).remove(index);
+        persist(c);
+    } else if !rows[index].state.stopping() && period > rows[index].period {
         Arc::make_mut(rows)[index].period = period;
         persist(c);
     }
 }
 
+pub(super) fn stop_state(c: &TelegramClient, chat: ChatId, id: i64) -> Option<DeviceLocationState> {
+    c.device_locations
+        .state(c.session.account_key()?, chat, id)
+        .filter(|state| state.stopping())
+}
+
+// Only an existing local receipt or a verified outgoing message can authorize Stop.
+pub(super) fn queue_stop(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    id: i64,
+    visible: Option<(i32, i32)>,
+) -> bool {
+    let Some(owner) = c.session.account_key() else {
+        return false;
+    };
+    if c.device_locations.owner != Some(owner) {
+        c.device_locations = DeviceLocations::restore(&c.session);
+    }
+    let rows = Arc::make_mut(&mut c.device_locations.rows);
+    let chat = chat.stable_key();
+    let state = DeviceLocationState::Queued;
+    if let Some(row) = rows.iter_mut().find(|r| r.chat == chat && r.id == id) {
+        if row.state != DeviceLocationState::Retry
+            && (row.state.stopping() || (!row.active(unix_time_secs() as i64) && visible.is_none()))
+        {
+            return false;
+        }
+        row.state = state;
+    } else if let Some((date, period)) = visible {
+        rows.push(Receipt {
+            chat,
+            id,
+            date,
+            period,
+            state,
+        });
+    } else {
+        return false;
+    }
+    persist(c);
+    true
+}
+
+pub(super) fn set_stop_state(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    id: i64,
+    state: DeviceLocationState,
+) {
+    if !state.stopping() || stop_state(c, chat, id).is_none() {
+        return;
+    }
+    if let Some(row) = Arc::make_mut(&mut c.device_locations.rows)
+        .iter_mut()
+        .find(|row| row.chat == chat.stable_key() && row.id == id)
+    {
+        row.state = state;
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+    }
+}
+
+pub(super) fn resume_stops(c: &mut TelegramClient) {
+    let rows = Arc::clone(&c.device_locations.rows);
+    for row in rows
+        .iter()
+        .filter(|row| row.state == DeviceLocationState::Queued)
+    {
+        if let Some(chat) = crate::storage::cloud_chat(row.chat) {
+            super::location_contact::continue_stop(c, chat, row.id);
+        }
+    }
+}
+
 pub(super) fn suspend(c: &mut TelegramClient) {
     let rows = &mut c.device_locations.rows;
-    if rows.iter().any(|row| row.verified) {
+    use DeviceLocationState::{Active, Checking, Queued, Stopping};
+    if rows
+        .iter()
+        .any(|row| matches!(row.state, Active | Stopping))
+    {
         for row in Arc::make_mut(rows) {
-            row.verified = false;
+            row.state = match row.state {
+                Active => Checking,
+                Stopping => Queued,
+                state => state,
+            };
         }
         c.mark_dirty_slices(DirtySlices::MESSAGES);
     }
@@ -293,9 +495,13 @@ pub(super) fn suspend(c: &mut TelegramClient) {
 
 // A saved receipt alone never restarts GPS. Check current server state once per connection.
 pub(super) fn resume(c: &mut TelegramClient) {
+    resume_stops(c);
     let now = unix_time_secs() as i64;
     let rows = Arc::clone(&c.device_locations.rows);
-    for row in rows.iter().filter(|row| !row.verified && row.active(now)) {
+    for row in rows
+        .iter()
+        .filter(|row| row.state == DeviceLocationState::Checking && row.active(now))
+    {
         let Some(chat) = crate::storage::cloud_chat(row.chat) else {
             continue;
         };
@@ -314,12 +520,9 @@ pub(super) fn resume(c: &mut TelegramClient) {
 
 pub(super) fn receive(c: &mut TelegramClient, chat: ChatId, id: i64, body: &[u8]) {
     use enums::messages::Messages;
-    if !c
-        .device_locations
-        .rows
-        .iter()
-        .any(|row| row.chat == chat.stable_key() && row.id == id && !row.verified)
-    {
+    if !c.device_locations.rows.iter().any(|row| {
+        row.chat == chat.stable_key() && row.id == id && row.state == DeviceLocationState::Checking
+    }) {
         return;
     }
     let rows = match Messages::from_bytes(body) {

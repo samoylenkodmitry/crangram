@@ -527,6 +527,9 @@ pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8], mode: DialogPageMo
         c.dialogs_loading = false;
     }
     let Ok(dialogs_enum) = enums::messages::Dialogs::from_bytes(body) else {
+        if mode == DialogPageMode::Initial {
+            super::device_locations::resume_stops(c);
+        }
         super::notifications::resume(c);
         c.mark_dirty();
         return;
@@ -539,6 +542,9 @@ pub(crate) fn on_dialogs(c: &mut TelegramClient, body: &[u8], mode: DialogPageMo
             (d.dialogs, d.messages, d.chats, d.users, d.topics, true)
         }
         enums::messages::Dialogs::NotModified(_) => {
+            if mode == DialogPageMode::Initial {
+                super::device_locations::resume(c);
+            }
             super::notifications::resume(c);
             c.mark_dirty();
             return;

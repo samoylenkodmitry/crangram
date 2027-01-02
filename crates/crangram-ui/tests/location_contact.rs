@@ -176,6 +176,10 @@ fn outgoing_active_live_location_shows_stop_control_while_stopped_expired_and_in
     let now = unix_time_secs() as i32;
     let mut snap = conversation();
 
+    snap.accounts.active_account = Some(crangram_client::AccountKey::new(
+        crangram_mtproto::Environment::Production,
+        7,
+    ));
     let mut outgoing_live = snap.active_messages[0].clone();
     outgoing_live.id = 801;
     outgoing_live.date = now - 60;
@@ -252,10 +256,11 @@ fn outgoing_active_live_location_shows_stop_control_while_stopped_expired_and_in
     assert!(commands.borrow().iter().any(|cmd| matches!(
         cmd,
         ClientCommand::UpdateLiveLocation {
+            account,
             chat,
             message_id: 801,
             action: LiveLocationAction::Stop,
-        } if *chat == CHAT
+        } if *chat == CHAT && account.user_id == 7
     )));
 }
 

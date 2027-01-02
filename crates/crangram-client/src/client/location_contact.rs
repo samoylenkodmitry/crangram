@@ -7,7 +7,10 @@ use crangram_tl::{
 };
 use cranpose_services::unix_time_secs;
 
-use super::{PendingRpc, TelegramClient, format_rpc_error, random_i64, sync, tracked_rpc};
+use super::{
+    DeviceLocationState, PendingRpc, TelegramClient, device_locations, format_rpc_error,
+    random_i64, sync, tracked_rpc,
+};
 use crate::{
     ChatId, ContactShareDraft, DirtySlices, LIVE_LOCATION_UNTIL_STOPPED, LiveLocationAction,
     LocationShareDraft, LocationShareMode, MAX_LIVE_LOCATION_SECS, MIN_LIVE_LOCATION_SECS,
@@ -519,17 +522,21 @@ pub(crate) fn handle_update_live_location(
     message_id: i64,
     action: LiveLocationAction,
 ) {
-    if chat.is_secret() || message_id <= 0 {
+    if chat.is_secret() || !i32::try_from(message_id).is_ok_and(|id| id > 0) {
         return;
     }
     if matches!(action, LiveLocationAction::Stop) {
-        // End local access immediately. A failed remote edit must not restart GPS.
-        super::device_locations::change(c, chat, message_id, 0);
-        if !c.link.is_ready() {
-            c.status_banner = Some("Updates stopped on this device. Reconnect and tap Stop again to end the share on Telegram.".into());
-            c.mark_dirty_slices(DirtySlices::BANNER);
-            return;
+        let visible = find_live_location(c, chat, message_id)
+            .filter(|s| s.outgoing || matches!(chat, ChatId::Channel(cid) if c.chats.get(&cid).is_some_and(|r| r.can_post)))
+            .filter(|s| is_live_location_active(s.sent_date, s.period, unix_time_secs() as i64))
+            .and_then(|s| Some((i32::try_from(s.sent_date).ok()?, s.period)));
+        if device_locations::queue_stop(c, chat, message_id, visible) {
+            continue_stop(c, chat, message_id);
         }
+        return;
+    }
+    if device_locations::stop_state(c, chat, message_id).is_some() {
+        return;
     }
     let Some(LiveShare {
         outgoing,
@@ -566,7 +573,7 @@ pub(crate) fn handle_update_live_location(
     )) {
         return;
     }
-    let (stopped, geo_point, heading, proximity_notification_radius) = match action {
+    let (geo_point, heading, proximity_notification_radius) = match action {
         LiveLocationAction::Extend { period_secs } => {
             if !outgoing
                 || !can_extend_live_location(sent_date, active_period, period_secs, now_secs)
@@ -578,7 +585,6 @@ pub(crate) fn handle_update_live_location(
                 return;
             }
             (
-                false,
                 enums::InputGeoPoint::InputGeoPoint(types::InputGeoPoint {
                     lat,
                     long: lon,
@@ -588,12 +594,7 @@ pub(crate) fn handle_update_live_location(
                 None,
             )
         }
-        LiveLocationAction::Stop => (
-            true,
-            enums::InputGeoPoint::Empty(types::InputGeoPointEmpty),
-            None,
-            None,
-        ),
+        LiveLocationAction::Stop => return,
         LiveLocationAction::Update {
             lat,
             lon,
@@ -620,7 +621,6 @@ pub(crate) fn handle_update_live_location(
                 return;
             }
             (
-                false,
                 enums::InputGeoPoint::InputGeoPoint(types::InputGeoPoint {
                     lat,
                     long: lon,
@@ -631,33 +631,67 @@ pub(crate) fn handle_update_live_location(
             )
         }
     };
-    let Some(peer) = c.input_peer_for(chat) else {
-        c.status_banner = Some("Unable to resolve chat for live location".into());
-        c.mark_dirty();
-        return;
+    let media = types::InputMediaGeoLive {
+        stopped: false,
+        geo_point,
+        heading,
+        period: match action {
+            LiveLocationAction::Extend { period_secs } => Some(period_secs),
+            _ => None,
+        },
+        proximity_notification_radius,
     };
-    let Ok(tl_id) = i32::try_from(message_id) else {
-        return;
-    };
+    if let Err(error) = send_edit(c, chat, message_id, action, media) {
+        c.status_banner = Some(error);
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+}
 
+// Order Stop after edits which Telegram may still apply. Only connection and
+// edit completion events can release a queued request.
+pub(super) fn continue_stop(c: &mut TelegramClient, chat: ChatId, message_id: i64) {
+    if device_locations::stop_state(c, chat, message_id) != Some(DeviceLocationState::Queued)
+        || !c.link.is_ready()
+        || c.pending_rpcs.values().any(|rpc| {
+            matches!(rpc, PendingRpc::EditLiveLocation(edit)
+            if edit.chat == chat && edit.message_id == message_id)
+        })
+    {
+        return;
+    }
+    let media = types::InputMediaGeoLive {
+        stopped: true,
+        geo_point: enums::InputGeoPoint::Empty(types::InputGeoPointEmpty),
+        heading: None,
+        period: None,
+        proximity_notification_radius: None,
+    };
+    match send_edit(c, chat, message_id, LiveLocationAction::Stop, media) {
+        Ok(()) => {
+            device_locations::set_stop_state(c, chat, message_id, DeviceLocationState::Stopping)
+        }
+        Err(error) => stop_failed(c, chat, message_id, error),
+    }
+}
+
+fn send_edit(
+    c: &mut TelegramClient,
+    chat: ChatId,
+    message_id: i64,
+    action: LiveLocationAction,
+    media: types::InputMediaGeoLive,
+) -> Result<(), String> {
+    let peer = c
+        .input_peer_for(chat)
+        .ok_or("Unable to resolve chat for live location")?;
+    let tl_id = i32::try_from(message_id).map_err(|_| "Invalid live location message")?;
     let req = functions::messages::EditMessage {
         no_webpage: false,
         invert_media: false,
         peer,
         id: tl_id,
         message: None,
-        media: Some(enums::InputMedia::GeoLive(Box::new(
-            types::InputMediaGeoLive {
-                stopped,
-                geo_point,
-                heading,
-                period: match action {
-                    LiveLocationAction::Extend { period_secs } => Some(period_secs),
-                    _ => None,
-                },
-                proximity_notification_radius,
-            },
-        ))),
+        media: Some(enums::InputMedia::GeoLive(Box::new(media))),
         reply_markup: None,
         entities: None,
         schedule_date: None,
@@ -665,14 +699,17 @@ pub(crate) fn handle_update_live_location(
         quick_reply_shortcut_id: None,
         rich_message: None,
     };
-    c.send_rpc_tracked(
+    tracked_rpc(
+        &mut c.link,
+        &mut c.pending_rpcs,
         &req,
         PendingRpc::EditLiveLocation(Box::new(EditLiveLocationPending {
             chat,
             message_id,
             action,
         })),
-    );
+    )
+    .map(|_| ())
 }
 
 pub(crate) fn on_edit_live_location_result(
@@ -682,11 +719,25 @@ pub(crate) fn on_edit_live_location_result(
     now_ms: u64,
 ) {
     let Ok(updates) = enums::Updates::from_bytes(body) else {
-        c.status_banner = Some("Telegram did not confirm the live location change.".into());
-        c.mark_dirty_slices(DirtySlices::BANNER);
+        edit_failed(
+            c,
+            &pending,
+            "Telegram did not confirm the live location change.".into(),
+        );
         return;
     };
+    let superseded = !matches!(pending.action, LiveLocationAction::Stop)
+        && device_locations::stop_state(c, pending.chat, pending.message_id).is_some();
     sync::process_updates(c, updates, now_ms);
+    if superseded {
+        continue_stop(c, pending.chat, pending.message_id);
+        return;
+    }
+    if !matches!(pending.action, LiveLocationAction::Stop)
+        && find_live_location(c, pending.chat, pending.message_id).is_some_and(|s| s.period <= 0)
+    {
+        return;
+    }
     apply_confirmed_live_location(c, &pending);
     match pending.action {
         LiveLocationAction::Extend { period_secs } => {
@@ -721,9 +772,33 @@ pub(crate) fn on_edit_live_location_result(
     c.mark_dirty();
 }
 
-pub(crate) fn on_edit_live_location_error(c: &mut TelegramClient, err: &RpcErrorInfo) {
-    c.status_banner = Some(format_rpc_error(err));
-    c.mark_dirty();
+fn stop_failed(c: &mut TelegramClient, chat: ChatId, id: i64, error: String) {
+    if device_locations::stop_state(c, chat, id).is_some() {
+        device_locations::set_stop_state(c, chat, id, DeviceLocationState::Retry);
+        c.status_banner = Some(format!(
+            "Updates are off on this device. Retry Stop in Live Location. {error}"
+        ));
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+}
+
+fn edit_failed(c: &mut TelegramClient, edit: &EditLiveLocationPending, error: String) {
+    if matches!(edit.action, LiveLocationAction::Stop) {
+        stop_failed(c, edit.chat, edit.message_id, error);
+    } else if device_locations::stop_state(c, edit.chat, edit.message_id).is_some() {
+        continue_stop(c, edit.chat, edit.message_id);
+    } else {
+        c.status_banner = Some(error);
+        c.mark_dirty_slices(DirtySlices::BANNER);
+    }
+}
+
+pub(crate) fn on_edit_live_location_error(
+    c: &mut TelegramClient,
+    edit: &EditLiveLocationPending,
+    err: &RpcErrorInfo,
+) {
+    edit_failed(c, edit, format_rpc_error(err));
 }
 
 fn send_media_request(

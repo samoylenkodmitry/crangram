@@ -495,7 +495,14 @@ fn live_location_proximity_alert_create_update_cancel_and_stop() {
     assert_eq!(*lock(&sent_radii), vec![Some(1_000)]);
 
     // Update proximity radius from 500 m to 2 km.
+    let account = s
+        .client
+        .snapshot_ref()
+        .accounts
+        .active_account
+        .expect("signed in");
     s.client.dispatch(ClientCommand::UpdateLiveLocation {
+        account,
         chat: CHAT,
         message_id: 501,
         action: LiveLocationAction::Update {
@@ -520,6 +527,7 @@ fn live_location_proximity_alert_create_update_cancel_and_stop() {
 
     // Cancel proximity alert with Some(0).
     s.client.dispatch(ClientCommand::UpdateLiveLocation {
+        account,
         chat: CHAT,
         message_id: 501,
         action: LiveLocationAction::Update {

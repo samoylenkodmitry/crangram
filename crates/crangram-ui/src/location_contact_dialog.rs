@@ -67,6 +67,7 @@ pub(crate) enum LocationTarget {
         topic_id: Option<i32>,
     },
     Update {
+        account: crangram_client::AccountKey,
         message_id: i64,
         lat: f64,
         lon: f64,
@@ -383,6 +384,7 @@ pub(crate) fn LocationPickerDialog(
                                     };
                                     match target {
                                         LocationTarget::Update {
+                                            account,
                                             message_id,
                                             proximity_radius: previous_radius,
                                             ..
@@ -394,6 +396,7 @@ pub(crate) fn LocationPickerDialog(
                                                     Some(chosen_proximity.unwrap_or(0))
                                                 };
                                             vm.get().on_update_live_location(
+                                                account,
                                                 chat,
                                                 message_id,
                                                 crangram_client::LiveLocationAction::Update {

@@ -1901,7 +1901,27 @@ pub(crate) fn GeoLiveAttachment(
     let deadline = crangram_client::live_location_deadline(data.sent_date, data.period_secs);
     let indefinite = data.period_secs == crangram_client::LIVE_LOCATION_UNTIL_STOPPED;
     let active = crate::deadline::rememberBeforeDeadline(deadline) || indefinite;
-    let editable = active && data.outgoing && data.message_id > 0;
+    use crangram_client::client::DeviceLocationState;
+    let owner = if active && data.outgoing && data.message_id > 0 {
+        vm.get()
+            .file_accounts()
+            .collectAsStateWithLifecycle()
+            .read(|a| a.active_account)
+    } else {
+        None
+    };
+    let stopping = if let Some(account) = owner {
+        vm.get()
+            .device_locations()
+            .collectAsStateWithLifecycle()
+            .read(|s| {
+                s.state(account, data.chat, data.message_id)
+                    .filter(|state| state.stopping())
+            })
+    } else {
+        None
+    };
+    let editable = owner.filter(|_| stopping.is_none());
     let editing = key((data.chat, data.message_id, editable), || {
         rememberMutableStateOf(|| false)
     });
@@ -1910,7 +1930,12 @@ pub(crate) fn GeoLiveAttachment(
         || rememberMutableStateOf(|| false),
     );
     let mins = (data.period_secs.max(0) / 60).max(1);
-    let header_label = if indefinite {
+    let header_label = if let Some(state) = stopping {
+        format!(
+            "Live Location · {}",
+            crate::live_location_bar::share_status(state)
+        )
+    } else if indefinite {
         "Live Location · Until stopped".to_owned()
     } else if deadline.is_none() {
         "Live Location · Stopped".to_owned()
@@ -1921,7 +1946,7 @@ pub(crate) fn GeoLiveAttachment(
     } else {
         format!("Live Location ({mins}m)")
     };
-    let icon_color = if active {
+    let icon_color = if active && stopping.is_none() {
         palette.secret_green
     } else {
         palette.text_muted
@@ -1987,7 +2012,7 @@ pub(crate) fn GeoLiveAttachment(
                             }
                         },
                     );
-                    if editable {
+                    if let Some(account) = editable {
                         PillButton(
                             "Update".into(),
                             palette.accent_soft,
@@ -2021,6 +2046,7 @@ pub(crate) fn GeoLiveAttachment(
                                 )),
                                 move || {
                                     vm.get().on_update_live_location(
+                                        account,
                                         data.chat,
                                         data.message_id,
                                         crangram_client::LiveLocationAction::Update {
@@ -2033,14 +2059,23 @@ pub(crate) fn GeoLiveAttachment(
                                 },
                             );
                         }
+                    }
+                    if let Some(account) = owner.filter(|_| {
+                        stopping.is_none() || stopping == Some(DeviceLocationState::Retry)
+                    }) {
                         PillButton(
-                            "Stop Sharing".into(),
+                            if stopping.is_some() {
+                                "Retry Stop".into()
+                            } else {
+                                "Stop Sharing".into()
+                            },
                             palette.danger_soft,
                             palette.danger_red,
                             Modifier::empty()
                                 .test_tag(format!("geo-live-stop-{}", data.message_id)),
                             move || {
                                 vm.get().on_update_live_location(
+                                    account,
                                     data.chat,
                                     data.message_id,
                                     crangram_client::LiveLocationAction::Stop,
@@ -2050,16 +2085,22 @@ pub(crate) fn GeoLiveAttachment(
                     }
                 },
             );
-            if editable && !indefinite && extending.get() {
-                LiveLocationExtensions(data, palette, vm, extending);
+            if let Some(account) = editable
+                && !indefinite
+                && extending.get()
+            {
+                LiveLocationExtensions(data, palette, vm, extending, account);
             }
         },
     );
-    if editable && editing.get() {
+    if let Some(account) = editable
+        && editing.get()
+    {
         ViewModelStoreOwner(move || {
             crate::location_contact_dialog::LocationPickerDialog(
                 data.chat,
                 crate::location_contact_dialog::LocationTarget::Update {
+                    account,
                     message_id: data.message_id,
                     lat: data.lat,
                     lon: data.lon,
@@ -2079,10 +2120,12 @@ fn LiveLocationExtensions(
     palette: CrangramPalette,
     vm: Handle<ChatViewModel>,
     extending: cranpose::prelude::MutableState<bool>,
+    account: crangram_client::AccountKey,
 ) {
     let confirm = rememberMutableStateOf(|| false);
     let apply = move |period_secs| {
         vm.get().on_update_live_location(
+            account,
             data.chat,
             data.message_id,
             crangram_client::LiveLocationAction::Extend { period_secs },
