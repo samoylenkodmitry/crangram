@@ -263,6 +263,9 @@ pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: S
 
 pub(super) fn confirm(c: &mut TelegramClient, random_id: i64, real_id: i64) -> Option<ChatId> {
     let pending = discard(c, random_id)?;
+    if pending.schedule_row.is_none() {
+        super::slow_mode::refresh(c, pending.chat);
+    }
     if let Some(link) = pending.alert()
         && c.session.account_key() == Some(link.account_key())
     {
@@ -351,6 +354,13 @@ pub(super) fn recover(
         return;
     };
     if pending.schedule_row.is_some() {
+        return;
+    }
+    if action == MessageRecovery::Retry
+        && let Some(reason) = super::slow_mode::restriction(c, chat)
+    {
+        c.status_banner = Some(reason);
+        c.mark_dirty_slices(crate::DirtySlices::BANNER);
         return;
     }
     let Some(request) = pending.retry() else {

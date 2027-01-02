@@ -169,12 +169,21 @@ fn request_channel(
     channel: enums::InputChannel,
     tab: SharedMediaTab,
 ) {
+    load_channel_metadata(c, id, channel);
+    fetch_shared_media(c, ChatId::Channel(id), tab, None);
+}
+
+pub(super) fn load_channel_metadata(c: &mut TelegramClient, id: i64, channel: enums::InputChannel) {
     let chat = ChatId::Channel(id);
+    if !c.link.is_ready() || c.pending_rpcs.values().any(|pending|
+        matches!(pending, PendingRpc::GetFullChannelInfo {chat: active} if *active == chat))
+    {
+        return;
+    }
     c.send_rpc_tracked(
         &functions::channels::GetFullChannel { channel },
         PendingRpc::GetFullChannelInfo { chat },
     );
-    fetch_shared_media(c, chat, tab, None);
 }
 
 // A dialog or live update can complete a channel preview. Keep the user's
@@ -395,6 +404,7 @@ pub(crate) fn on_full_channel(c: &mut TelegramClient, chat: ChatId, body: &[u8])
 }
 
 fn apply_channel_full(c: &mut TelegramClient, chat: ChatId, full: types::ChannelFull) {
+    super::slow_mode::observe(c, chat, &full);
     if let ChatId::Channel(channel) = chat
         && let Some(limit) = full.available_min_id
     {

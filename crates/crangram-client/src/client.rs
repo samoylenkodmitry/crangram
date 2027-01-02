@@ -81,6 +81,7 @@ mod global_search;
 mod group_call_stream;
 mod group_calls;
 mod signals;
+mod slow_mode;
 pub use signals::ClientWake;
 mod room_audio;
 mod screen_stream;
@@ -1832,6 +1833,7 @@ pub struct TelegramClient {
     wake: coroflow::Sender<()>,
     events: coroflow::Receiver<()>,
     mutes: mutes::Mutes,
+    slow_mode: slow_mode::SlowMode,
     pending_notification: Option<crate::NotificationLink>,
     posted_alerts: posted_alerts::PostedAlerts,
     poll_voters: Option<crate::PollVotersState>,
@@ -2342,6 +2344,7 @@ impl TelegramClient {
             wake,
             events,
             mutes: mutes::Mutes::default(),
+            slow_mode: slow_mode::SlowMode::default(),
             pending_notification: None,
             posted_alerts: posted_alerts::PostedAlerts::default(),
             poll_voters: None,
@@ -5260,6 +5263,7 @@ impl TelegramClient {
             secret::tick_secret_ttl(self, now_ms);
             messaging::prune_typing(self, now_ms);
             mutes::tick_expired(self, (now_ms / 1000) as i32);
+            slow_mode::expire(self, now_ms);
             if self.group_ephemeral.prune_expired((now_ms / 1000) as i64) {
                 self.mark_dirty_slices(DirtySlices::MESSAGES);
             }
@@ -7015,6 +7019,13 @@ impl TelegramClient {
             self.mark_dirty();
             return;
         }
+        if let PendingRpc::SendText { chat, .. }
+        | PendingRpc::SendMedia { chat, .. }
+        | PendingRpc::SendDice { chat, .. }
+        | PendingRpc::SendLiveLocation { chat, .. } = &pending
+        {
+            slow_mode::rejected(self, *chat, &error);
+        }
         if let PendingRpc::EditMessage {
             chat, message_id, ..
         } = &pending
@@ -7055,7 +7066,12 @@ impl TelegramClient {
                 discussion::search::fail(self, crate::model::SearchPhase::Failed);
                 return;
             }
-            PendingRpc::Discussion(_) => {
+            PendingRpc::Discussion(request) => {
+                if matches!(request, discussion::Request::Send(_))
+                    && let Some(chat) = self.discussion.as_ref().and_then(|s| s.view.group_chat)
+                {
+                    slow_mode::rejected(self, chat, &error);
+                }
                 discussion::fail(self, format_rpc_error(&error));
                 return;
             }

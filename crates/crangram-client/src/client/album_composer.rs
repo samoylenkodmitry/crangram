@@ -560,6 +560,13 @@ fn prepare(c: &mut TelegramClient, payment: Option<AlbumPayment>) {
         return;
     };
     let chat = route.chat();
+    if c.album_store.state.schedule.is_none()
+        && let Some(reason) = super::slow_mode::restriction(c, chat)
+    {
+        c.album_store.state.error = Some(reason);
+        c.mark_dirty_slices(DirtySlices::MESSAGES);
+        return;
+    }
     if let Some(approved) = &payment {
         if !valid_price(c, chat, approved) {
             c.album_store.state.error = Some("Review the current price before sending.".into());
@@ -914,6 +921,12 @@ fn dispatch_send_multi_media(c: &mut TelegramClient, batch_id: u64) {
         );
         return;
     };
+    if in_flight.schedule.is_none()
+        && let Some(reason) = super::slow_mode::restriction(c, chat)
+    {
+        fail_batch(c, batch_id, reason);
+        return;
+    }
     if let Some(date) = in_flight.schedule
         && let Err(reason) = super::scheduled::validate_delivery(c, chat, date)
     {
@@ -1262,6 +1275,7 @@ pub(super) fn on_rpc_error(c: &mut TelegramClient, batch_id: u64, error: &RpcErr
         return;
     };
     let chat = batch.route.chat();
+    super::slow_mode::rejected(c, chat, error);
     let (changed, reason) = super::contact_policy::send_error(error);
     fail_batch(c, batch_id, reason);
     if changed && c.active_chat == Some(chat) {

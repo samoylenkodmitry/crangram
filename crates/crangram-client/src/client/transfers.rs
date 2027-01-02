@@ -239,7 +239,7 @@ impl UploadReplyOptions {
         random_id: i64,
     ) -> Option<UploadVisibility> {
         if self.delivery.schedule_date().is_none() {
-            return Some(UploadVisibility::Live);
+            return (!super::slow_mode::reject(c, chat)).then_some(UploadVisibility::Live);
         }
         if let Err(reason) = super::scheduled::validate_single(c, chat, self.delivery) {
             c.status_banner = Some(reason.into());

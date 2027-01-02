@@ -194,6 +194,15 @@ fn handle(c: &mut TelegramClient, target: DiscussionTarget, action: DiscussionAc
         }
         return;
     };
+    let immediate = match &action {
+        DiscussionAction::Send(_) => true,
+        DiscussionAction::SendRich { delivery_mode, .. } => delivery_mode.schedule_date().is_none(),
+        _ => false,
+    };
+    if immediate && let Some(reason) = super::slow_mode::restriction(c, endpoint.group_chat()) {
+        fail(c, reason);
+        return;
+    }
     let (parent, quote) = selection(&action);
     if let Some(parent) = parent
         && (session.removed.contains(&parent)

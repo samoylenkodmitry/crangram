@@ -4939,14 +4939,13 @@ pub(crate) fn ComposerArea(
             Callback::new(move || show_quick_replies.set(false)),
         );
     }
-    let has_messages = !vm
-        .get()
-        .ui_state()
-        .collectAsStateWithLifecycle()
-        .get()
-        .messages
-        .active_messages
-        .is_empty();
+    let chat_state = vm.get().ui_state().collectAsStateWithLifecycle().get();
+    let has_messages = !chat_state.messages.active_messages.is_empty();
+    let slow_until = if send_override.is_none() {
+        chat_state.slow_mode_until(chat_id, &composer_mode, delivery_mode)
+    } else {
+        None
+    };
     let sticker_gif_catalog = vm
         .get()
         .sticker_gif_catalog()
@@ -4979,6 +4978,30 @@ pub(crate) fn ComposerArea(
             .padding_each(2.0, 2.0, 2.0, bottom_pad),
         ColumnSpec::new(),
         move || {
+            if let Some(until) = slow_until {
+                let time = vm
+                    .get()
+                    .localization()
+                    .collectAsStateWithLifecycle()
+                    .read(|locale| locale.format_local_deadline(until));
+                ComposerNotice(
+                    Modifier::empty().test_tag("composer-slow-mode"),
+                    Some(IconKind::Clock),
+                    format!("Slow mode until {time}"),
+                    palette,
+                    move || {
+                        if can_schedule {
+                            PillButton(
+                                "Schedule".to_string(),
+                                palette.surface,
+                                palette.text_secondary,
+                                Modifier::empty().test_tag("slow-mode-schedule"),
+                                move || pick_schedule.set(true),
+                            );
+                        }
+                    },
+                );
+            }
             if offline && composer_state.with_text(|text| !text.trim().is_empty()) {
                 ComposerNotice(
                     Modifier::empty().test_tag("composer-offline"),
@@ -5522,7 +5545,7 @@ pub(crate) fn ComposerArea(
                     composer_focus: composer_focus.clone(),
                     on_up_empty: on_up_empty.clone(),
                     send_cb: send_cb.clone(),
-                    can_submit: !offline && !pending,
+                    can_submit: !offline && !pending && slow_until.is_none(),
                     external_quote: external,
                     choose_effect: can_pick_effect.then(|| {
                         Callback::new(move || {

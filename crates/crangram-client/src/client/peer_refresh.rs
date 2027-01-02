@@ -55,6 +55,9 @@ pub(super) fn refresh(c: &mut TelegramClient, chat: ChatId) {
         super::contact_policy::request(c, chat);
         return;
     }
+    if !profile && !moderation {
+        super::slow_mode::refresh(c, chat);
+    }
     if profile {
         if c.pending_rpcs.values().any(|rpc|matches!(rpc,PendingRpc::GetFullChat{chat:pending}|PendingRpc::GetFullChannelInfo{chat:pending} if *pending==chat)){return;}
         match chat {

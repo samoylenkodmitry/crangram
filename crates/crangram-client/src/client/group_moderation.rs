@@ -252,6 +252,7 @@ pub(crate) fn on_moderation_full_result(c: &mut TelegramClient, chat: ChatId, bo
 
     match resp.full_chat {
         enums::ChatFull::ChannelFull(full) => {
+            super::slow_mode::observe(c, chat, &full);
             c.group_moderation.slow_mode_seconds = full.slowmode_seconds.unwrap_or(0).max(0);
             c.group_moderation.guard_bot_id = full.guard_bot_id;
             c.group_moderation.guard_bot_name = full
@@ -543,6 +544,7 @@ pub(crate) fn on_toggle_slow_mode_result(
         return;
     }
     sync::handle_updates_bytes(c, body, now_ms);
+    super::slow_mode::changed(c, chat, seconds);
     if c.group_moderation.chat == Some(chat) {
         c.group_moderation.slow_mode_seconds = seconds;
         c.group_moderation.error = None;

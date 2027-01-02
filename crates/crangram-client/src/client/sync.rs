@@ -233,10 +233,14 @@ pub(super) fn open_chat(
         c.history_error = None;
         c.private_text = crate::PrivateTextState::default();
     }
-    if c.active_chat != chat {
+    let changed = c.active_chat != chat;
+    if changed {
         super::forward_payment::clear(c);
     }
     c.active_chat = chat;
+    if changed && let Some(chat) = chat {
+        super::slow_mode::refresh(c, chat);
+    }
     super::private_text::update(c);
     c.first_unread_id = None;
     if let Some(chat_id) = chat {

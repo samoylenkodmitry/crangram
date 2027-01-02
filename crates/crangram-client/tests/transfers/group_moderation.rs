@@ -154,6 +154,7 @@ fn moderation_loads_paginates_edits_defaults_slowmode_admins_restrictions_bans_a
     assert!(validate_custom_title("01234567890123456").is_err());
     assert_eq!(validate_custom_title("  Lead Mod  "), Ok("Lead Mod".into()));
 
+    let permitted_at = cranpose_services::unix_time_secs() as i32 + 30;
     let slow_calls = Arc::new(Mutex::new(Vec::<i32>::new()));
     let admin_calls = Arc::new(Mutex::new(Vec::<(i64, i64, bool, Option<String>)>::new()));
     let banned_calls = Arc::new(Mutex::new(Vec::<(i64, bool, bool)>::new()));
@@ -272,7 +273,7 @@ fn moderation_loads_paginates_edits_defaults_slowmode_admins_restrictions_bans_a
                         linked_chat_id: None,
                         location: None,
                         slowmode_seconds: Some(30),
-                        slowmode_next_send_date: None,
+                        slowmode_next_send_date: Some(permitted_at),
                         stats_dc: None,
                         pts: 1,
                         call: None,
@@ -476,6 +477,10 @@ fn moderation_loads_paginates_edits_defaults_slowmode_admins_restrictions_bans_a
     assert!(app.tick_until(|c| c.snapshot_ref().group_moderation.loaded));
     let state = app.client.snapshot_ref().group_moderation.clone();
     assert_eq!(state.slow_mode_seconds, 30);
+    assert_eq!(
+        app.client.slow_mode_until_ms(group),
+        Some(permitted_at as u64 * 1000)
+    );
     assert_eq!(state.admins.len(), 1);
     assert!(state.has_more_admins);
     assert_eq!(state.restricted.len(), 1);
@@ -545,6 +550,12 @@ fn moderation_loads_paginates_edits_defaults_slowmode_admins_restrictions_bans_a
         !s.busy && s.slow_mode_seconds == 300
     }));
     assert_eq!(*lock(&slow_calls), vec![300]);
+    app.client.dispatch(ClientCommand::SetSlowMode {
+        chat: group,
+        seconds: 0,
+    });
+    assert!(app.tick_until(|c| c.slow_mode_until_ms(group).is_none()));
+    assert_eq!(*lock(&slow_calls), vec![300, 0]);
 
     // 6. Edit admin rights & custom title (using cached hash 301_999), then demote admin 302.
     app.client.dispatch(ClientCommand::EditAdminRole {

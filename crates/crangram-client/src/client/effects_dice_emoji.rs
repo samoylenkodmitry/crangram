@@ -376,6 +376,9 @@ pub(crate) fn handle_send_dice(
     emoticon: String,
     reply_to_id: Option<i64>,
 ) {
+    if super::slow_mode::reject(c, chat) {
+        return;
+    }
     let trimmed = emoticon.trim();
     if !is_supported_dice_emoticon(trimmed) {
         c.status_banner = Some("Unsupported interactive dice emoticon".to_owned());

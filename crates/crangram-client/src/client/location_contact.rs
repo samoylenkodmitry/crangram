@@ -734,6 +734,9 @@ fn send_media_request(
     reply_to_id: Option<i64>,
     topic_id: Option<i32>,
 ) {
+    if super::slow_mode::reject(c, chat) {
+        return;
+    }
     let reply_to = build_reply_to(reply_to_id, topic_id);
     let random_id = random_i64();
     let req = functions::messages::SendMedia {

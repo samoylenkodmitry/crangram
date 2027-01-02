@@ -93,6 +93,22 @@ pub(crate) struct ChatUiState {
 }
 
 impl ChatUiState {
+    pub(crate) fn slow_mode_until(
+        &self,
+        chat: ChatId,
+        mode: &ComposerMode,
+        delivery: SendDeliveryMode,
+    ) -> Option<u64> {
+        if self.active_chat != Some(chat)
+            || self.messages.source != Some(chat)
+            || matches!(mode, ComposerMode::Edit { .. })
+            || delivery.schedule_date().is_some()
+        {
+            return None;
+        }
+        self.messages.slow_mode_until_ms
+    }
+
     pub(crate) fn contact_policy(&self, chat: ChatId) -> crangram_client::ContactPolicy {
         if self.active_chat == Some(chat) && matches!(chat, ChatId::User(_)) {
             self.messages.active_contact_policy
@@ -325,6 +341,10 @@ impl ChatViewModel {
 
     pub(crate) fn ui_state(&self) -> StateFlow<ChatUiState> {
         self.ui_state.clone()
+    }
+
+    pub(crate) fn localization(&self) -> StateFlow<crangram_client::LocalizationState> {
+        self.telegram.localization()
     }
 
     pub(crate) fn connection(&self) -> StateFlow<ConnectionStatus> {
@@ -895,8 +915,16 @@ impl ChatViewModel {
         raw_text: &str,
         editor: Option<(u64, u64)>,
     ) -> bool {
+        let state = self.ui_state.value();
         if !self.connection().value().can_submit_message()
-            || !self.ui_state.value().contact_policy(chat).can_send()
+            || !state.contact_policy(chat).can_send()
+            || state
+                .slow_mode_until(
+                    chat,
+                    &self.composer_mode.value(),
+                    self.delivery_mode.value(),
+                )
+                .is_some()
             || self.scheduled_send().value() == ScheduledSend::Pending
             || self.pending_text.get().is_some()
         {

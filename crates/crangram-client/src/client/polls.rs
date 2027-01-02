@@ -69,6 +69,9 @@ pub(crate) fn handle_create_poll(c: &mut TelegramClient, draft: PollDraft) -> Di
         Ok(v) => v,
         Err(err) => return DispatchFeedback::rejected(c, err.to_string()),
     };
+    if super::slow_mode::reject(c, validated.chat) {
+        return DispatchFeedback::KeepDraft;
+    }
     if let ChatId::Channel(cid) = validated.chat
         && let Some(rec) = c.chats.get(&cid)
         && !rec.can_post

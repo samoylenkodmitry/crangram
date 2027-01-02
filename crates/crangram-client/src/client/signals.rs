@@ -39,6 +39,7 @@ impl TelegramClient {
             .values()
             .map(|&at| countdown(at, now))
             .chain(self.typing_labels.values().map(|(_, at)| *at))
+            .chain(self.slow_mode.next_expiry())
             .chain(self.mutes.next_expiry().map(|at| at.saturating_mul(1000)))
             .chain(
                 self.group_ephemeral

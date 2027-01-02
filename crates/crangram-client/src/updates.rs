@@ -182,6 +182,8 @@ pub struct ChatRecord {
     pub protected: bool,
     /// Whether this broadcast or supergroup has a discussion link.
     pub has_discussion: bool,
+    /// Telegram advertises slow mode for this supergroup. Personal exemptions may apply.
+    pub slow_mode_enabled: bool,
     /// Group or channel ID.
     pub id: i64,
     /// Access hash (zero for basic groups).
@@ -483,11 +485,17 @@ pub(crate) const CHANNEL_UNAVAILABLE: &str = "Channel unavailable";
 /// Formats an [`RpcErrorInfo`] into a user-friendly string (handling `FLOOD_WAIT_X`).
 #[must_use]
 pub fn format_rpc_error(error: &RpcErrorInfo) -> String {
+    if let Some(seconds) = error.slow_mode_wait_secs() {
+        return format!("Telegram declined the message. Slow mode required a {seconds}s wait.");
+    }
     if let Some(wait_secs) = error.flood_wait_secs() {
         return format!("Too many attempts — wait {wait_secs}s");
     }
     match error.message.as_str() {
         "CHANNEL_INVALID" | "CHANNEL_PRIVATE" => CHANNEL_UNAVAILABLE.to_owned(),
+        "SLOWMODE_MULTI_MSGS_DISABLED" => {
+            "Slow mode allows one forwarded message at a time.".into()
+        }
         "SCHEDULE_TOO_MUCH" => "The scheduled message queue is full.".into(),
         "SCHEDULE_DATE_TOO_LATE" => "Choose an earlier delivery time.".into(),
         "SCHEDULE_STATUS_PRIVATE" => "Online delivery is unavailable for this contact.".into(),
@@ -742,6 +750,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 history_forbidden: c.left || c.deactivated,
                 protected: c.noforwards,
                 has_discussion: false,
+                slow_mode_enabled: false,
                 id: c.id,
                 access_hash: 0,
                 title: c.title.clone(),
@@ -873,6 +882,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 history_forbidden,
                 protected: c.noforwards || history_forbidden,
                 has_discussion: c.has_link,
+                slow_mode_enabled: c.slowmode_enabled,
                 id: c.id,
                 // Min hashes authorize photo lookups only, never history or posting.
                 access_hash: c.access_hash.filter(|_| !c.min).unwrap_or(0),
@@ -967,6 +977,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             history_forbidden: true,
             protected: true,
             has_discussion: false,
+            slow_mode_enabled: false,
             id: c.id,
             access_hash: 0,
             title: c.title.clone(),
@@ -1015,6 +1026,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             history_forbidden: true,
             protected: true,
             has_discussion: false,
+            slow_mode_enabled: false,
             id: c.id,
             access_hash: c.access_hash,
             title: c.title.clone(),
@@ -1065,6 +1077,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
                 history_forbidden: c.left,
                 protected: false,
                 has_discussion: false,
+                slow_mode_enabled: false,
                 id: c.id,
                 access_hash: c.access_hash.filter(|_| !c.min).unwrap_or(0),
                 title: c.title.clone(),
@@ -1123,6 +1136,7 @@ pub fn extract_chat_record(chat: &enums::Chat) -> Option<ChatRecord> {
             history_forbidden: true,
             protected: true,
             has_discussion: false,
+            slow_mode_enabled: false,
             id: c.id,
             access_hash: c.access_hash.unwrap_or(0),
             title: c.title.clone(),

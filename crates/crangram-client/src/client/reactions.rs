@@ -325,16 +325,8 @@ pub(crate) fn handle_load_catalog(c: &mut TelegramClient) {
                 c.send_rpc_tracked(&req, PendingRpc::GetFullChat { chat });
             }
             ChatId::Channel(cid) => {
-                if let Some(rec) = c.chats.get(&cid)
-                    && rec.access_hash != 0
-                {
-                    let req = functions::channels::GetFullChannel {
-                        channel: enums::InputChannel::InputChannel(types::InputChannel {
-                            channel_id: cid,
-                            access_hash: rec.access_hash,
-                        }),
-                    };
-                    c.send_rpc_tracked(&req, PendingRpc::GetFullChannelInfo { chat });
+                if let Some(channel) = c.input_channel_for(cid) {
+                    super::chat_info::load_channel_metadata(c, cid, channel);
                 }
             }
             ChatId::User(_) | ChatId::Secret(_) => {}

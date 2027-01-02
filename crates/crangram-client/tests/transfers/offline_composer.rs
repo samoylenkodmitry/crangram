@@ -153,6 +153,67 @@ pub(super) fn accepted() -> Reply {
 }
 
 #[test]
+fn a_group_wait_preserves_immediate_drafts_and_expires_without_resending() {
+    use std::time::Duration;
+
+    use crangram_client::ChatId;
+    use crangram_tl::api::functions::messages::GetDialogs;
+
+    use super::{dialogs::forum_dialogs, forum::FORUM};
+    let sent = Arc::new(AtomicUsize::new(0));
+    let seen = Arc::clone(&sent);
+    let mut app = SignedIn::new(move |data| {
+        if calls::<GetDialogs>(data) {
+            return Reply::Result(forum_dialogs().to_bytes());
+        }
+        if let Ok(message) = SendMessage::from_bytes(data) {
+            let index = seen.fetch_add(1, Ordering::SeqCst);
+            if index == 0 {
+                return Reply::Error(420, "SLOWMODE_WAIT_12".into());
+            }
+            assert_eq!(message.schedule_date.is_some(), index == 1);
+        }
+        Reply::Silence
+    });
+    let group = ChatId::Channel(FORUM);
+    assert!(app.tick_until(|c| c.snapshot_ref().dialogs.iter().any(|row| row.id == group)));
+    app.client.dispatch(ClientCommand::OpenChat(Some(group)));
+    app.client.tick();
+    let clock = AfterReconnect;
+    clock.elapse(Duration::ZERO);
+    let submit = |delivery_mode| ClientCommand::SendText {
+        chat: group,
+        text: "Keep the draft".into(),
+        entities: vec![],
+        reply_to_id: None,
+        quote: None,
+        delivery_mode,
+        preview: LinkPreview::Automatic,
+    };
+    app.client.dispatch(submit(SendDeliveryMode::Normal));
+    assert!(app.tick_until(|c| c.slow_mode_until_ms(group).is_some()));
+    assert_eq!(app.client.slow_mode_until_ms(CHAT), None);
+    assert_eq!(
+        app.client.slow_mode_until_ms(group),
+        Some(unix_time_ms() + 12_000)
+    );
+    assert_eq!(
+        app.client
+            .dispatch_with_feedback(submit(SendDeliveryMode::Silent)),
+        DispatchFeedback::KeepDraft
+    );
+    let at = unix_time_secs() as i32 + 600;
+    app.client.dispatch(submit(SendDeliveryMode::Scheduled(at)));
+    assert!(app.tick_until(|_| sent.load(Ordering::SeqCst) == 2));
+    clock.elapse(Duration::from_secs(12));
+    app.client.tick();
+    assert_eq!(app.client.slow_mode_until_ms(group), None);
+    assert_eq!(sent.load(Ordering::SeqCst), 2);
+    app.client.dispatch(submit(SendDeliveryMode::Normal));
+    assert!(app.tick_until(|_| sent.load(Ordering::SeqCst) == 3));
+}
+
+#[test]
 fn lost_receipt_allows_manual_retry_without_changing_the_original_request_id() {
     let (mut app, sent, random_id) = interrupted_reply();
     let retry = || ClientCommand::RecoverMessage {
