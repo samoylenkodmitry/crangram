@@ -533,8 +533,24 @@ pub(crate) fn handle_upload_media(
         return;
     }
     let is_video = mime_type.starts_with("video/")
-        || file_name.to_ascii_lowercase().ends_with(".mp4")
-        || file_name.to_ascii_lowercase().ends_with(".mov");
+        || (!mime_type.starts_with("image/")
+            && file_name.rsplit_once('.').is_some_and(|(_, ext)| {
+                ext.eq_ignore_ascii_case("mp4") || ext.eq_ignore_ascii_case("mov")
+            }));
+    if let Some(timestamp) = video_start_ts {
+        if !is_video || !timestamp.is_finite() || timestamp < 0.0 {
+            set_error(c, "Choose a valid frame from the profile video.");
+            return;
+        }
+        let Some(probe) = crate::probe_video_mp4(&bytes) else {
+            set_error(c, "Could not read frames from this profile video.");
+            return;
+        };
+        if timestamp >= f64::from(probe.duration_ms) / 1000.0 {
+            set_error(c, "The cover frame must be inside the profile video.");
+            return;
+        }
+    }
     let clean_name = if file_name.trim().is_empty() {
         if is_video {
             "profile_video.mp4".to_owned()
@@ -550,7 +566,7 @@ pub(crate) fn handle_upload_media(
     c.profile_media.status_message = None;
     let kind = if is_video {
         ProfileMediaKind::Video {
-            start_ts: Some(video_start_ts.unwrap_or(0.0)),
+            start_ts: video_start_ts,
         }
     } else {
         ProfileMediaKind::Photo

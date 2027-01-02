@@ -365,7 +365,7 @@ pub use media_editor_effects::{
 };
 pub use video_editor::{
     ProcessedVideo, VideoCoverSelection, VideoProbe, VideoTrimRange, probe_video_mp4,
-    recompress_rgba_video,
+    profile_video_frames, recompress_rgba_video,
 };
 mod voice_recorder;
 pub use voice_recorder::{

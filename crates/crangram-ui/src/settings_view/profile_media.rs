@@ -1,6 +1,8 @@
 //! Liquid Glass sheet for account usernames and profile photo/video history (`D06`).
 
 mod photos;
+mod upload;
+mod video_cover;
 
 use crangram_client::{
     ProfilePhotoEntry, ProfilePhotoVisibility, ProfileUsernameCheckState, PublicProfilePhoto,
@@ -20,7 +22,7 @@ use cranpose_coroflow::{Handle, StateFlowCollect, viewModel};
 use crate::{
     data::AppServices,
     icons::{IconButtonSpec, IconKind, VectorIconButton},
-    presentation::{AppMessages, ProfileMediaViewModel},
+    presentation::ProfileMediaViewModel,
     switch_row::ChoiceRow,
     tab_lens::Segment,
     theme::{CrangramPalette, text_style},
@@ -42,13 +44,12 @@ struct PhotoHistoryViewData {
 #[composable]
 pub(crate) fn ProfileMediaDialog(
     services: Handle<AppServices>,
-    messages: Handle<AppMessages>,
     initial_username: Option<String>,
     palette: CrangramPalette,
     on_close: Callback,
 ) {
     let vm = viewModel((), move |scope| {
-        ProfileMediaViewModel::new(scope, services.get().as_ref(), messages.get())
+        ProfileMediaViewModel::new(scope, services.get().as_ref())
     });
     LaunchedEffect((), move |_| async move {
         vm.get().on_refresh_photos();
@@ -440,7 +441,7 @@ fn PhotoHistorySection(
                 text_style(11.5, FontWeight::NORMAL, palette.text_secondary),
             );
 
-            photos::UploadControls(selected_vis, pending, blocked, palette, vm);
+            upload::UploadControls(selected_vis, blocked, palette, vm);
             match &public_photo {
                 PublicProfilePhoto::Current(entry) => {
                     let shared = photos.iter().any(|item| item.id == entry.id);

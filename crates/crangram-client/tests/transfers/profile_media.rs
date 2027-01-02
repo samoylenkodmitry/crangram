@@ -520,13 +520,31 @@ fn profile_photo_history_pagination_upload_video_fallback_set_active_and_delete(
     }));
     assert_eq!(lock(&uploads)[0], (false, true, false, None));
 
-    // 4. Upload PublicFallback profile video -> photos.uploadProfilePhoto(video=Some, fallback=true, video_start_ts=Some(1.5)).
+    // A selected frame must be inside the video. Invalid times cannot start an upload.
+    let clip = super::media_editor::synthetic_multi_keyframe_mp4(6, 500, 64, 64);
+    let frames = crangram_client::profile_video_frames(&clip).expect("presentation times");
+    assert_eq!(frames[3].as_millis(), 1500);
+    for invalid in [f64::NAN, f64::INFINITY, -0.5, 3.0] {
+        app.client.dispatch(ClientCommand::UploadProfileMedia {
+            file_name: "loop.mp4".into(),
+            mime_type: "video/mp4".into(),
+            bytes: clip.clone(),
+            visibility: ProfilePhotoVisibility::PublicFallback,
+            video_start_ts: Some(invalid),
+        });
+        app.client.tick();
+        assert!(!app.client.snapshot_ref().profile_media.photo_busy);
+        assert!(app.client.snapshot_ref().profile_media.error.is_some());
+        assert_eq!(lock(&uploads).len(), 1);
+    }
+
+    // Telegram receives the selected frame in seconds for a fallback profile video.
     app.client.dispatch(ClientCommand::UploadProfileMedia {
         file_name: "loop.mp4".into(),
         mime_type: "video/mp4".into(),
-        bytes: vec![0x00, 0x00, 0x00, 0x18, b'f', b't', b'y', b'p'],
+        bytes: clip,
         visibility: ProfilePhotoVisibility::PublicFallback,
-        video_start_ts: Some(1.5),
+        video_start_ts: Some(frames[3].as_secs_f64()),
     });
     app.client.tick();
     assert!(app.tick_until(|c| {

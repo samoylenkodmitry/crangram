@@ -309,7 +309,6 @@ fn SettingsPages(ctx: SettingsContext, on_dismiss: Callback) {
 fn SubPageDialog(open: SubPage, ctx: SettingsContext, on_dismiss: Callback) {
     let SettingsContext {
         services,
-        messages,
         vm,
         page,
         palette,
@@ -358,7 +357,6 @@ fn SubPageDialog(open: SubPage, ctx: SettingsContext, on_dismiss: Callback) {
         }
         SubPage::ProfileMedia => profile_media::ProfileMediaDialog(
             services,
-            messages,
             profile().and_then(|known| known.username),
             palette,
             back,

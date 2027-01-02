@@ -18,6 +18,48 @@ use crate::{
     },
 };
 
+/// Presentation times of the frames available for a static profile picture.
+/// MP4 stores frames in decode order. Apply composition offsets before ordering
+/// them and map the first visible frame to the beginning of the clip.
+#[must_use]
+pub fn profile_video_frames(source: &[u8]) -> Option<Vec<Duration>> {
+    let input = Mp4Reader::open(Cursor::new(source)).ok()?;
+    if input.is_fragmented() {
+        return None;
+    }
+    let track = input
+        .tracks()
+        .iter()
+        .find(|t| t.kind == TrackKind::Video && t.enabled)?;
+    if track.timescale == 0 || track.sample_count == 0 || track.width < 1.0 || track.height < 1.0 {
+        return None;
+    }
+    let mut decode = 0_i64;
+    let mut times = Vec::new();
+    for sample in input.samples(track.id).ok()? {
+        let composition = i64::try_from(sample.cts_offset).ok()?;
+        times.push(decode.checked_add(composition)?);
+        decode = decode.checked_add(i64::from(sample.duration))?;
+    }
+    times.sort_unstable();
+    times.dedup();
+    let first = *times.first()?;
+    let scale = u64::from(track.timescale);
+    let duration = u64::try_from(decode).ok()?;
+    let mut frames = Vec::with_capacity(times.len());
+    for timestamp in times {
+        let ticks = timestamp.abs_diff(first);
+        if ticks >= duration {
+            break;
+        }
+        frames.push(
+            Duration::from_secs(ticks / scale)
+                + Duration::from_nanos((ticks % scale) * 1_000_000_000 / scale),
+        );
+    }
+    (!frames.is_empty()).then_some(frames)
+}
+
 /// Container metadata probed from a non-fragmented MP4 video clip.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoProbe {
