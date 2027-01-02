@@ -135,6 +135,8 @@ pub(super) fn on_attachment_result(
 pub(crate) struct DeliveryCheck {
     id: crate::ScheduledId,
     topic_id: Option<i32>,
+    destination: Option<i32>,
+    reply_key: Option<[u8; 32]>,
     date: crate::ScheduleDate,
     seconds: Option<i32>,
 }
@@ -142,7 +144,11 @@ pub(crate) struct DeliveryCheck {
 impl DeliveryCheck {
     fn confirmed(self, view: &ScheduledOutbox) -> bool {
         view.messages.iter().any(|row| {
-            row.id == self.id && row.date == self.date && row.repeat_period == self.seconds
+            row.id == self.id
+                && row.date == self.date
+                && row.repeat_period == self.seconds
+                && row.context.topic_id == self.destination
+                && row.context.reply_key == self.reply_key
         })
     }
 }
@@ -320,26 +326,29 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
     if session.pending.is_some() {
         return;
     }
-    let id = match &action {
+    let original = match &action {
         ScheduledAction::Edit { original, .. }
         | ScheduledAction::SetRepeat { original, .. }
-        | ScheduledAction::DiscardEdit(original) => original.id,
+        | ScheduledAction::DiscardEdit(original)
+        | ScheduledAction::Delete(original)
+        | ScheduledAction::SendNow(original)
+        | ScheduledAction::Reschedule(original, _) => original,
         ScheduledAction::Refresh => return load(c, peer),
-        ScheduledAction::Delete(id)
-        | ScheduledAction::SendNow(id)
-        | ScheduledAction::Reschedule(id, _) => *id,
         _ => return,
-    };
-    let Some(row) = session.view.messages.iter().find(|row| row.id == id) else {
-        return;
     };
     if session.view.status != OutboxStatus::Ready {
         return;
     }
+    let Some(row) = session.view.messages.iter().find(|row| *row == original) else {
+        c.status_banner = Some("The scheduled message changed. Review it again.".into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    };
+    let id = row.id;
     let updating = OutboxStatus::Updating(id);
     match action {
-        ScheduledAction::DiscardEdit(original)
-            if &original == row && original.body.as_ref().is_some_and(|b| b.recovery.is_some()) =>
+        ScheduledAction::DiscardEdit(_)
+            if row.body.as_ref().is_some_and(|b| b.recovery.is_some()) =>
         {
             scheduled_edits::discard(c, chat, id);
         }
@@ -387,7 +396,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
                     edit.schedule_date = Some(at);
                     Some(crate::ScheduleDate::At(at))
                 }
-                ScheduledAction::SetRepeat { original, every } if &original == row => {
+                ScheduledAction::SetRepeat { every, .. } => {
                     if !row.can_edit_repeat() || row.repeat() == every {
                         return;
                     }
@@ -404,7 +413,7 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
                     edit.schedule_repeat_period = every.map(crate::ScheduleRepeat::seconds);
                     Some(row.date)
                 }
-                ScheduledAction::Edit { original, text } if &original == row => {
+                ScheduledAction::Edit { text, .. } => {
                     if let crate::ScheduleDate::At(at) = row.date
                         && scheduled_timestamp(i64::from(at), schedule_now()).is_none()
                     {
@@ -429,6 +438,8 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
                 let check = DeliveryCheck {
                     id,
                     topic_id: session.view.topic_id,
+                    destination: row.context.topic_id,
+                    reply_key: row.context.reply_key,
                     date,
                     seconds: edit.schedule_repeat_period,
                 };

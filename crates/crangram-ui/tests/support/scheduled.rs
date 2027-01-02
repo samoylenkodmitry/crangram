@@ -17,6 +17,7 @@ pub(super) fn queue(status: OutboxStatus) -> AppSnapshot {
         upload_error: None,
         messages: vec![ScheduledMessage {
             id: ScheduledId(42),
+            context: Default::default(),
             original_offset: None,
             date: ScheduleDate::At(1_893_456_000),
             text: "Check the report".into(),
@@ -34,6 +35,10 @@ pub(super) fn queue(status: OutboxStatus) -> AppSnapshot {
         }],
     }));
     snap
+}
+
+pub(super) fn original(snap: &AppSnapshot) -> ScheduledMessage {
+    snap.outbox.as_ref().expect("queue").messages[0].clone()
 }
 
 pub(super) fn tap(robot: &mut Robot, tag: &str) {

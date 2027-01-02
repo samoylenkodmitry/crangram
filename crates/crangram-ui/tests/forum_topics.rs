@@ -483,6 +483,7 @@ fn the_schedule_labels_its_topic_and_drops_stale_confirmation_on_switch() {
         queue.status = OutboxStatus::Ready;
         queue.messages.push(ScheduledMessage {
             id: ScheduledId(6),
+            context: Default::default(),
             original_offset: None,
             date: ScheduleDate::At(100),
             text: "Reminder".into(),
@@ -491,6 +492,8 @@ fn the_schedule_labels_its_topic_and_drops_stale_confirmation_on_switch() {
             album_id: None,
             invert_media: false,
         });
+        queue.messages[0].context.topic_id = id.or(Some(42));
+        queue.messages[0].context.reply = Some("A selected passage".into());
         state.outbox = Some(Arc::new(queue));
         view.server.set(state);
         view.robot.wait_for_motion();
@@ -498,7 +501,13 @@ fn the_schedule_labels_its_topic_and_drops_stale_confirmation_on_switch() {
             view.robot.find_by_text(label).assert_exists();
         } else {
             assert!(!view.robot.find_by_tag("scheduled-topic").exists());
+            view.robot.find_by_tag("scheduled-topic-6").assert_exists();
+            view.robot.find_by_text("Topic · Releases").assert_exists();
         }
+        view.robot.find_by_tag("scheduled-reply-6").assert_exists();
+        view.robot
+            .find_by_text("A selected passage")
+            .assert_exists();
         assert!(!view.robot.find_by_tag("scheduled-confirm").exists());
         view.tap("scheduled-delete-6");
         view.robot.find_by_tag("scheduled-confirm").assert_exists();

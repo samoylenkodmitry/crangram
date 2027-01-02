@@ -483,3 +483,84 @@ fn restart_retains_the_first_zone_only_for_the_same_delivery() {
         );
     }
 }
+
+#[test]
+fn a_new_quote_offset_invalidates_all_pending_actions_even_when_the_previews_match() {
+    let at = i32::try_from(schedule_now() + 3600).expect("future");
+    let mut row = message(12, at, "🦀 secret", TOPIC);
+    let text = content(&mut row);
+    let entities = vec![enums::MessageEntity::Spoiler(types::MessageEntitySpoiler {
+        offset: 3,
+        length: 6,
+    })];
+    text.entities = Some(entities.clone());
+    let Some(enums::MessageReplyHeader::MessageReplyHeader(header)) = text.reply_to.as_mut() else {
+        panic!("expected a topic reply");
+    };
+    header.reply_to_top_id = TOPIC;
+    header.reply_to_msg_id = Some(187);
+    header.quote = true;
+    header.quote_text = Some("🦀 secret".into());
+    header.quote_entities = Some(entities);
+    header.quote_offset = Some(0);
+    let mut app = forum_with(move |query| {
+        if messages::GetScheduledHistory::from_bytes(query).is_ok() {
+            let reply = history(&row);
+            if let Some(enums::MessageReplyHeader::MessageReplyHeader(h)) =
+                content(&mut row).reply_to.as_mut()
+            {
+                h.quote_offset = Some(12);
+            }
+            return reply;
+        }
+        assert!(messages::EditMessage::from_bytes(query).is_err());
+        assert!(messages::SendScheduledMessages::from_bytes(query).is_err());
+        assert!(messages::DeleteScheduledMessages::from_bytes(query).is_err());
+        Reply::Silence
+    });
+    let reviewed = open(&mut app);
+    assert_eq!(reviewed.context.topic_id, TOPIC);
+    assert_eq!(reviewed.context.reply.as_deref(), Some("🦀 ••••••"));
+    assert_eq!(reviewed.text.as_ref(), "🦀 ••••••");
+    assert_eq!(
+        reviewed.body.as_ref().expect("editable").text.as_ref(),
+        "🦀 secret"
+    );
+    app.client
+        .dispatch(ClientCommand::Scheduled(CHAT, ScheduledAction::Refresh));
+    app.client.tick();
+    let current = &app
+        .client
+        .snapshot_ref()
+        .outbox
+        .as_ref()
+        .expect("queue")
+        .messages[0];
+    assert_eq!(reviewed.id, current.id);
+    assert_eq!(reviewed.context.reply, current.context.reply);
+    assert_ne!(
+        reviewed.body.as_ref().expect("original").revision,
+        current.body.as_ref().expect("changed").revision
+    );
+    for stale in [
+        ScheduledAction::Delete(reviewed.clone()),
+        ScheduledAction::SendNow(reviewed.clone()),
+        ScheduledAction::Reschedule(reviewed.clone(), at + DAY),
+        ScheduledAction::Edit {
+            original: reviewed,
+            text: "stale".into(),
+        },
+    ] {
+        app.client.dispatch(ClientCommand::Scheduled(CHAT, stale));
+        app.client.tick();
+        assert_eq!(
+            app.client
+                .snapshot_ref()
+                .outbox
+                .as_ref()
+                .expect("queue")
+                .status,
+            OutboxStatus::Ready
+        );
+    }
+}

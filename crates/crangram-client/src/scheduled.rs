@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use crangram_tl::api::enums;
+use crangram_tl::{TlSerialize, api::enums};
 use cranpose_services::unix_time_secs;
 
 use crate::{
@@ -132,12 +132,72 @@ pub enum ScheduledRecovery {
     Changed(Arc<str>),
 }
 
+/// The destination and reply shown in the scheduled queue.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ScheduledContext {
+    /// Explicit forum topic. An unthreaded message in a forum belongs to General.
+    pub topic_id: Option<i32>,
+    /// Safe preview of a selected quote or a description of the reply.
+    pub reply: Option<Arc<str>>,
+    // Two selected passages can have the same preview but different sources or offsets.
+    pub(crate) reply_key: Option<[u8; 32]>,
+}
+
+impl ScheduledContext {
+    fn decode(message: &enums::Message) -> Self {
+        let enums::Message::Message(m) = message else {
+            return Self::default();
+        };
+        let Some(header) = m.reply_to.as_ref() else {
+            return Self::default();
+        };
+        let mut context = Self::default();
+        if let enums::MessageReplyHeader::MessageReplyHeader(h) = header {
+            if h.forum_topic {
+                context.topic_id = Some(crate::forum::topic_of(message));
+                // A topic root alone is a destination, not a quoted reply.
+                if h.reply_to_top_id.is_none()
+                    && h.reply_to_peer_id.is_none()
+                    && h.quote_text.is_none()
+                    && h.todo_item_id.is_none()
+                    && !h.reply_to_scheduled
+                {
+                    return context;
+                }
+            }
+            context.reply = Some(
+                if let Some(text) = h.quote_text.as_deref().filter(|s| !s.is_empty()) {
+                    let preview = crate::updates::wire_preview(text, h.quote_entities.as_deref());
+                    Arc::from(preview.as_ref())
+                } else if h.todo_item_id.is_some() {
+                    "Reply to a checklist item".into()
+                } else if h.reply_to_scheduled {
+                    "Reply to a scheduled message".into()
+                } else if h.reply_to_peer_id.is_some() {
+                    "Reply to another chat".into()
+                } else {
+                    "Reply to a message".into()
+                },
+            );
+        } else {
+            context.reply = Some("Reply to a story".into());
+        }
+        context.reply_key = Some(crangram_crypto::sha256(&header.to_bytes()));
+        context
+    }
+}
+
 /// Identifies a specific scheduled message revision without retaining the original.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScheduledRevision([u8; 32]);
 
 impl ScheduledRevision {
-    fn capture(message: &enums::Message, field: ScheduledField, no_webpage: bool) -> Option<Self> {
+    fn capture(
+        message: &enums::Message,
+        context: &ScheduledContext,
+        field: ScheduledField,
+        no_webpage: bool,
+    ) -> Option<Self> {
         use crate::client::{MediaObjectId, media_object_id};
         let enums::Message::Message(m) = message else {
             return None;
@@ -165,6 +225,9 @@ impl ScheduledRevision {
             };
             bytes.push(kind);
             bytes.extend_from_slice(&id.to_le_bytes());
+        }
+        if let Some(key) = context.reply_key {
+            bytes.extend_from_slice(&key);
         }
         Some(Self(crangram_crypto::sha256(&bytes)))
     }
@@ -203,7 +266,11 @@ impl ScheduledBody {
                 || (self.field == ScheduledField::Caption && replacement.is_empty()))
     }
 
-    fn decode(message: &enums::Message, preview: &Arc<str>) -> Option<Self> {
+    fn decode(
+        message: &enums::Message,
+        context: &ScheduledContext,
+        original: &Arc<str>,
+    ) -> Option<Self> {
         let enums::Message::Message(m) = message else {
             return None;
         };
@@ -235,10 +302,10 @@ impl ScheduledBody {
         let text = if m.message.is_empty() {
             Arc::from("")
         } else {
-            Arc::clone(preview)
+            Arc::clone(original)
         };
         Some(Self {
-            revision: ScheduledRevision::capture(message, field, no_webpage),
+            revision: ScheduledRevision::capture(message, context, field, no_webpage),
             recovery: None,
             field,
             text,
@@ -257,7 +324,9 @@ pub struct ScheduledMessage {
     pub date: ScheduleDate,
     /// UTC offset at delivery when this device first saw this exact schedule.
     pub original_offset: Option<i32>,
-    /// Message text, caption or attachment preview.
+    /// Forum and reply context at the time this row was reviewed.
+    pub context: ScheduledContext,
+    /// Message text, caption or attachment preview with spoiler text concealed.
     pub text: Arc<str>,
     /// Original editable body. Unsupported attachments have a preview only.
     pub body: Option<ScheduledBody>,
@@ -292,7 +361,7 @@ impl ScheduledMessage {
         if peer_to_chat_id(&m.peer_id) != chat || m.id <= 0 {
             return None;
         }
-        let text = if !m.message.is_empty() {
+        let original: Arc<str> = if !m.message.is_empty() {
             Arc::from(m.message.as_str())
         } else {
             let empty_users = std::collections::HashMap::new();
@@ -307,11 +376,18 @@ impl ScheduledMessage {
                 Arc::from(preview)
             }
         };
+        let context = ScheduledContext::decode(message);
+        let body = ScheduledBody::decode(message, &context, &original);
+        let text = match crate::updates::wire_preview(&m.message, m.entities.as_deref()) {
+            std::borrow::Cow::Borrowed(_) => original,
+            std::borrow::Cow::Owned(masked) => Arc::from(masked),
+        };
         Some(Self {
             id: ScheduledId(m.id),
             date: ScheduleDate::from_wire(m.date),
             original_offset: None,
-            body: ScheduledBody::decode(message, &text),
+            body,
+            context,
             text,
             repeat_period: m.schedule_repeat_period,
             album_id: m.grouped_id,
@@ -353,10 +429,10 @@ pub enum ScheduledAction {
     },
     /// Remove only the interrupted local upload after confirmation.
     DiscardUpload(ScheduledUpload),
-    /// Deliver the item now.
-    SendNow(ScheduledId),
-    /// Remove the item from Telegram's queue.
-    Delete(ScheduledId),
+    /// Deliver the reviewed revision now.
+    SendNow(ScheduledMessage),
+    /// Remove only the reviewed revision from Telegram's queue.
+    Delete(ScheduledMessage),
     /// Replace text or a caption only if the original scheduled row is still current.
     Edit {
         /// The exact row shown to the user when editing began.
@@ -373,8 +449,8 @@ pub enum ScheduledAction {
         /// A missing interval keeps the next delivery and stops subsequent deliveries.
         every: Option<ScheduleRepeat>,
     },
-    /// Move the item to another Unix timestamp.
-    Reschedule(ScheduledId, i32),
+    /// Move the reviewed revision to another Unix timestamp.
+    Reschedule(ScheduledMessage, i32),
 }
 
 /// Progress of the current queue request.

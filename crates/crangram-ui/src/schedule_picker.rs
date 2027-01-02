@@ -215,11 +215,11 @@ pub(crate) fn DayPicker(
 pub(crate) fn PickerDialog(
     palette: CrangramPalette,
     on_cancel: impl Fn() + Copy + 'static,
-    content: impl Fn(Modifier) + Copy + 'static,
+    content: impl Fn(Modifier) + Clone + 'static,
 ) {
     ViewModelStoreOwner(move || {
         crate::list_actions::ActionDialog(Callback::new(on_cancel), move |place| {
-            LiquidTheme(palette.liquid_theme(), move || {
+            LiquidTheme(palette.liquid_theme(), || {
                 let scroll = remember(|| ScrollState::new(0.0)).with(|s| *s);
                 let panel = glass_modal_modifier(
                     place.padding(10.0).width_in(0.0, 400.0).fill_max_width(),

@@ -60,6 +60,21 @@ impl OutboxViewModel {
         self.selection.as_state_flow()
     }
 
+    pub(crate) fn on_queue_changed(&self, queue: Option<&crangram_client::ScheduledOutbox>) {
+        let current = queue
+            .filter(|view| view.chat == self.target.chat && view.topic_id == self.target.topic_id);
+        if let Some(selection) = self.selection.value()
+            && current.is_none_or(|view| !view.messages.contains(selection.message()))
+        {
+            self.selection.set(None);
+        }
+        if let Some(upload) = self.retiming.value()
+            && current.is_none_or(|view| !view.uploads.contains(&upload))
+        {
+            self.retiming.set(None);
+        }
+    }
+
     pub(crate) fn on_select(&self, selection: Option<Selection>) {
         self.selection.set(selection);
     }
@@ -146,18 +161,17 @@ impl OutboxViewModel {
         if !self.ready(choice.message()) {
             return;
         }
-        let id = choice.message().id;
         match (choice, time) {
             (Selection::ConfirmRepeat(original, every), None)
                 if self.accepts_repeat(&original, every) =>
             {
                 self.dispatch(ScheduledAction::SetRepeat { original, every });
             }
-            (Selection::SendNow(_), None) => self.dispatch(ScheduledAction::SendNow(id)),
+            (Selection::SendNow(row), None) => self.dispatch(ScheduledAction::SendNow(row)),
             (Selection::Discard(row), None) => self.dispatch(ScheduledAction::DiscardEdit(row)),
-            (Selection::Delete(_), None) => self.dispatch(ScheduledAction::Delete(id)),
-            (Selection::Reschedule(_), Some(at)) => {
-                self.dispatch(ScheduledAction::Reschedule(id, at));
+            (Selection::Delete(row), None) => self.dispatch(ScheduledAction::Delete(row)),
+            (Selection::Reschedule(row), Some(at)) => {
+                self.dispatch(ScheduledAction::Reschedule(row, at));
             }
             _ => {}
         }
