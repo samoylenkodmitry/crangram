@@ -474,7 +474,9 @@ pub(crate) fn VideoAttachment(
     let active_round = if data.is_round {
         media_state
             .active_round
+            .as_ref()
             .filter(|round| round.stream.is_of(chat, message_id))
+            .cloned()
     } else {
         None
     };

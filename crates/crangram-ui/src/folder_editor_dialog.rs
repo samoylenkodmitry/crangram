@@ -231,7 +231,7 @@ pub(crate) fn FolderEditorDialog(vm: Handle<SettingsViewModel>, palette: Crangra
     );
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct FolderListSettings {
     limits: FolderLimits,
     busy: bool,
@@ -596,7 +596,7 @@ impl FolderSubmission {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 struct FolderFormSettings {
     busy: bool,
     scroll: ScrollState,

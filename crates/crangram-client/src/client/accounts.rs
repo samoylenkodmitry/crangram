@@ -191,6 +191,7 @@ pub(crate) fn handle_switch_account(c: &mut TelegramClient, target: AccountKey) 
         c.session.seq = c.sync.seq;
         c.session.date = c.sync.date;
         persist_active_session(c);
+        data_usage::deferred_saves::save_now(c);
     }
 
     auth::reset_in_memory_session_state(c);
@@ -240,6 +241,7 @@ pub(crate) fn handle_start_add_account(c: &mut TelegramClient) {
         c.session.seq = c.sync.seq;
         c.session.date = c.sync.date;
         persist_active_session(c);
+        data_usage::deferred_saves::save_now(c);
         persist_registry(&c.accounts);
     }
 

@@ -3,7 +3,7 @@ use std::time::Duration;
 use coroflow::{Receiver, delay, select, yield_now};
 use cranpose_services::unix_time_ms;
 
-use super::{TelegramClient, proxy_diagnostics, voip};
+use super::{TelegramClient, data_usage::deferred_saves, proxy_diagnostics, voip};
 use crate::effects_dice_emoji::EFFECT_BURST_DURATION_MS;
 
 /// One cancellable wait. The owner can release all client borrows before suspending.
@@ -82,6 +82,7 @@ impl TelegramClient {
             .chain(self.next_expiry(now))
             .chain(viewer)
             .chain(bursts)
+            .chain(deferred_saves::deadline(self))
             .min();
         ClientWake {
             events: self.events.clone(),

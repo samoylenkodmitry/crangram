@@ -133,6 +133,7 @@ pub(crate) fn LiveStreamCommentsCard(
     );
 }
 
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum CommentSurface {
     Room,
     Story,

@@ -5269,6 +5269,7 @@ impl TelegramClient {
         transfers::drain_completed_downloads(self, now_ms);
         downloads::tick(self);
         transfers::drain_ready_uploads(self);
+        data_usage::deferred_saves::tick(self, now_ms);
         ephemeral_media::tick_expiry(self, now_ms);
         if let Err(error) = self.consumed_ephemeral.flush() {
             log::warn!("Could not save one-time media receipts: {error}");

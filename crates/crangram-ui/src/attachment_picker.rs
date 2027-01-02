@@ -2,9 +2,11 @@
 //! from the original tap, including across an unlocked system chooser.
 use crangram_client::{AttachmentOptions, ChatId, ClientCommand};
 use cranpose::prelude::{
-    FileFilter, FilePickerOptions, composable, rememberMutableStateOf, rememberOpenFileLauncher,
+    FileFilter, FilePickerOptions, MutableState, composable, rememberMutableStateOf,
+    rememberOpenFileLauncher,
 };
 use cranpose_coroflow::{Handle, rememberCoroutineScope};
+use cranpose_services::OpenFileLauncher;
 
 use crate::{
     data::{AppServices, IncomingFile, PickerAccess, TelegramRepository},
@@ -62,11 +64,38 @@ impl Request {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct AttachmentPicker {
+    services: Handle<AppServices>,
+    pending: MutableState<Option<Request>>,
+    launcher: OpenFileLauncher,
+}
+
+impl AttachmentPicker {
+    pub(crate) fn choose(
+        &self,
+        access: PickerAccess,
+        target: AttachmentTarget,
+        options: AttachmentOptions,
+    ) {
+        if self.launcher.is_in_flight() || !access.current(&self.services.get().telegram) {
+            return;
+        }
+        let picker = chooser(&target, options.kind);
+        self.pending.set(Some(Request {
+            access,
+            target,
+            options,
+        }));
+        self.launcher.launch(picker);
+    }
+}
+
 #[composable]
 pub(crate) fn rememberAttachmentPicker(
     services: Handle<AppServices>,
     editor: Handle<MediaEditorViewModel>,
-) -> impl Fn(PickerAccess, AttachmentTarget, AttachmentOptions) + 'static {
+) -> AttachmentPicker {
     // The platform can return after this shell has left the composition.
     let scope = std::rc::Rc::downgrade(&rememberCoroutineScope().get());
     let pending = rememberMutableStateOf(|| None::<Request>);
@@ -99,17 +128,10 @@ pub(crate) fn rememberAttachmentPicker(
             request.dispatch(&repo, editor, result);
         });
     });
-    move |access: PickerAccess, target: AttachmentTarget, options: AttachmentOptions| {
-        if launcher.is_in_flight() || !access.current(&services.get().telegram) {
-            return;
-        }
-        let picker = chooser(&target, options.kind);
-        pending.set(Some(Request {
-            access,
-            target,
-            options,
-        }));
-        launcher.launch(picker);
+    AttachmentPicker {
+        services,
+        pending,
+        launcher,
     }
 }
 

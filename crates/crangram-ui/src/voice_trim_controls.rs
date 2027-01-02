@@ -17,7 +17,7 @@ use crate::{
     widgets::{PillButton, PillButtonEnabled},
 };
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub(crate) enum TrimEdge {
     Start,
     End,

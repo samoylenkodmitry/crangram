@@ -149,7 +149,7 @@ fn QueueList(
                         "No matching tracks",
                         Modifier::empty().test_tag("audio-queue-no-results"),
                         text_style(14.0, FontWeight::NORMAL, palette.text_secondary),
-                    )
+                    );
                 });
                 return;
             }
