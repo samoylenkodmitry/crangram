@@ -3,6 +3,7 @@
 
 mod autoplay;
 pub(super) use autoplay::set_autoplay;
+pub(super) mod deferred_saves;
 mod profiles;
 mod retention;
 mod rules;
@@ -33,6 +34,8 @@ pub(crate) struct DataUsageRuntime {
     sent: Option<(NetworkKind, AutoDownloadRuleSet)>,
     load_seq: u64,
     save_seq: u64,
+    // When the totals first changed since they were saved.
+    unsaved_since_ms: Option<u64>,
 }
 
 impl DataUsageRuntime {
@@ -54,6 +57,7 @@ impl DataUsageRuntime {
             deferred: Default::default(),
             load_seq: 0,
             save_seq: 0,
+            unsaved_since_ms: None,
         }
     }
 }
@@ -70,6 +74,7 @@ pub(crate) fn reset_memory(c: &mut TelegramClient) {
         deferred: Default::default(),
         load_seq: 0,
         save_seq: 0,
+        unsaved_since_ms: None,
     };
 }
 
@@ -90,6 +95,7 @@ pub(super) fn allows_transfer(c: &TelegramClient, kind: MediaUsageKind, bytes: u
 pub(crate) fn handle_reset_usage(c: &mut TelegramClient) {
     let now = unix_time_ms() / 1000;
     c.data_usage.state.usage.reset(now);
+    c.data_usage.unsaved_since_ms = None;
     persist_totals(&c.session, &c.data_usage.state.usage);
     c.data_usage.state.error = None;
     c.data_usage.state.status_message = Some("Data usage statistics reset.".into());
@@ -100,6 +106,8 @@ pub(crate) fn handle_reset_usage(c: &mut TelegramClient) {
 // download descriptor, plus avatar copies no longer owned by visible peers.
 pub(super) fn trim(c: &mut TelegramClient, pressure: cranpose_services::MemoryPressure) {
     use cranpose_services::MemoryPressure;
+    // The system may end an app that it asks for memory, or that nobody sees.
+    deferred_saves::save_now(c);
     let store = &mut c.effects_dice_emoji;
     let mut changed = false;
     for (id, entry) in &mut store.state.previews {
@@ -288,7 +296,7 @@ pub(crate) fn record_bytes(
         c.data_usage.state.usage.since_unix_secs = unix_time_ms() / 1000;
     }
     c.data_usage.state.usage.record(kind, direction, bytes);
-    persist_totals(&c.session, &c.data_usage.state.usage);
+    deferred_saves::note_totals(c);
     c.mark_dirty_slices(DirtySlices::DATA_USAGE);
 }
 

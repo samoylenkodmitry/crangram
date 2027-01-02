@@ -3,8 +3,8 @@
 use std::collections::HashSet;
 
 use super::{
-    AccountKey, ClientError, MEDIA_TIMES_KEY, account_blob_key, downloads, media_blob_key,
-    message_media_cache_key, outbox, read_media_times_at_key,
+    AccountKey, ClientError, account_blob_key, downloads, media_blob_key, media_times,
+    message_media_cache_key, outbox,
 };
 
 #[derive(Default)]
@@ -32,10 +32,8 @@ impl CacheReferences {
                 continue;
             }
             owners.accounts.push(account);
-            let index = account_blob_key(account, MEDIA_TIMES_KEY);
-            owners
-                .blobs
-                .extend(read_media_times_at_key(&index)?.into_keys());
+            let index = account_blob_key(account, media_times::KEY);
+            owners.blobs.extend(media_times::read(&index)?.into_keys());
             for download in downloads::load_for_account(account)? {
                 owners.documents.insert(download.document_id);
                 owners.blobs.insert(media_blob_key(&message_media_cache_key(
@@ -56,8 +54,8 @@ pub(crate) struct MediaIndex {
 
 impl MediaIndex {
     pub(crate) fn load(session: &super::SessionRecord) -> Result<Self, ClientError> {
-        let key = super::scoped_key_for_session(session, MEDIA_TIMES_KEY);
-        let times = read_media_times_at_key(&key)?;
+        let key = super::scoped_key_for_session(session, media_times::KEY);
+        let times = media_times::read(&key)?;
         Ok(Self { key, times })
     }
 
@@ -65,7 +63,7 @@ impl MediaIndex {
         let before = self.times.len();
         self.times.retain(|key, _| !deleted.contains(key));
         if self.times.len() != before {
-            super::save_media_times_at_key(&self.key, &self.times);
+            media_times::save(&self.key, &self.times);
         }
     }
 }
