@@ -9,12 +9,10 @@ mod round_video;
 #[cfg(feature = "video")]
 mod sponsorship;
 use coroflow::{Dispatchers, with_context};
-#[cfg(feature = "video")]
-use crangram_client::storage::sniff_media_mime;
 use crangram_client::{
     AudioStepTrigger,
     model::{ChatId, SharedBytes},
-    storage::load_cached_message_media,
+    storage::{animation_mime, load_cached_message_media},
 };
 use cranpose::{
     AsyncImage, DisposableEffect, LaunchedEffect,
@@ -426,15 +424,15 @@ fn rememberVideoPlayback(
     captions_enabled: bool,
     media_vm: Handle<MediaPlayerViewModel>,
 ) -> VideoPlayback {
-    let player = cranpose::prelude::key(video.is_gif, || {
-        if video.is_gif {
+    let player = cranpose::prelude::key(video.animation.is_some(), || {
+        if video.animation.is_some() {
             rememberPlayerWith(|builder| builder.with_audio_role(AudioRole::Muted))
         } else {
             rememberPlayer()
         }
     });
     let item = rememberStreamItem(&video.stream, &video.mime_type);
-    if video.is_gif {
+    if video.animation.is_some() {
         PlayMediaAt(
             player.clone(),
             item,
@@ -470,7 +468,7 @@ fn rememberVideoPlayback(
             })
         });
     }
-    if video.automatic_quality && !video.is_gif {
+    if video.automatic_quality && video.animation.is_none() {
         AutomaticVideoQuality(video, &player, media_vm);
     }
     let track_player = player.clone();
@@ -554,9 +552,20 @@ pub(crate) fn VideoPlayerSlot(media_vm: Handle<MediaPlayerViewModel>, palette: C
     let Some(video) = state.active_video else {
         return;
     };
-    if video.is_gif && video.mime_type.eq_ignore_ascii_case("image/gif") {
-        image_gif::Viewer(video, media_vm, palette);
-        return;
+    if let Some(source) = &video.animation {
+        if matches!(source, GifSource::Loading) {
+            let request = video.stream.clone();
+            LaunchedEffect(request.clone(), async move |_| {
+                let file = image_gif::cached(request.chat(), request.message_id()).await;
+                media_vm.get().on_animation_loaded(&request, file);
+            });
+        }
+        if matches!(source, GifSource::Loading | GifSource::Missing)
+            || video.mime_type.eq_ignore_ascii_case("image/gif")
+        {
+            image_gif::Viewer(video, media_vm, palette);
+            return;
+        }
     }
     let rotation = state.video_rotation;
     let captions_enabled = state.video_captions_enabled;
@@ -660,9 +669,10 @@ fn VideoPlayerModalBody(
         closes
     });
     let (chat, message_id) = (video.stream.chat(), video.stream.message_id());
+    let ordinary_video = video.animation.is_none();
     let spec = VideoPlayerSpec {
         stated_duration: seconds(video.duration_secs),
-        ..VideoPlayerSpec::new(video.title.clone()).with_scrub_preview(!video.is_gif)
+        ..VideoPlayerSpec::new(video.title.clone()).with_scrub_preview(ordinary_video)
     };
     let angle = rotation.degrees();
     Box(player_background(), BoxSpec::new(), move || {
@@ -716,7 +726,7 @@ fn VideoPlayerModalBody(
                                 );
                             },
                         );
-                        if !video.is_gif {
+                        if ordinary_video {
                             sponsorship::Overlay(chat, media_vm, palette);
                         }
                     },
@@ -1229,23 +1239,7 @@ fn VideoPlayerModalBody(
     );
 }
 
-#[derive(Clone, PartialEq)]
-pub(crate) enum GifSource {
-    Loading,
-    Missing,
-    Cached(SharedBytes),
-    Stream(crangram_client::MediaStream),
-}
-
-impl GifSource {
-    pub(crate) fn reader(self) -> Option<crangram_client::MediaStream> {
-        if let Self::Stream(stream) = self {
-            Some(stream)
-        } else {
-            None
-        }
-    }
-}
+pub(crate) use crate::presentation::GifSource;
 
 pub(crate) fn gif_can_stream(data: &crate::media_cards::VideoViewData) -> bool {
     data.is_gif
@@ -1262,7 +1256,8 @@ pub(crate) fn rememberGifSource(
         data.chat,
         data.message_id,
         data.size_bytes,
-        gif_can_stream(data),
+        data.mime_type.clone(),
+        data.file_name.clone(),
     );
     rememberKeyed(identity, |_| mutableStateOf(GifSource::Loading))
 }
@@ -1286,7 +1281,13 @@ pub(crate) fn InlineGifSurface(
     let size = data.size_bytes;
     // A progress row can disappear before the message reports a completed file.
     // Keep a running MP4 reader through that transition. An image waits for all its bytes.
-    let identity = (chat, message_id, size, can_stream);
+    let identity = (
+        chat,
+        message_id,
+        size,
+        data.mime_type.clone(),
+        file_name.clone(),
+    );
     let ready = data.downloaded || (has_parts && can_stream);
     LaunchedEffect((identity, ready, data.downloaded), async move |_| {
         if !ready
@@ -1320,13 +1321,17 @@ pub(crate) fn InlineGifSurface(
         return;
     }
     if let GifSource::Cached(bytes) = &source
-        && crangram_client::storage::sniff_media_mime(bytes.as_slice(), "") == "image/gif"
+        && animation_mime(bytes, &data.mime_type).eq_ignore_ascii_case("image/gif")
     {
         image_gif::Inline(bytes, file_name, chat, message_id, thumb_bytes, palette);
         return;
     }
     // An image that turns out to be a video must still respect the GIF switch.
     if !crate::motion::local_autoplay().current().gifs {
+        ThumbShutter(chat, message_id, thumb_bytes, file_name, ContentScale::Crop);
+        if source == GifSource::Loading {
+            GifHint("Opening GIF…", palette);
+        }
         return;
     }
     #[cfg(feature = "video")]
@@ -1334,7 +1339,7 @@ pub(crate) fn InlineGifSurface(
         let item = match &source {
             GifSource::Cached(bytes) => Some(MediaItem::from_bytes(
                 bytes.to_arc(),
-                sniff_media_mime(bytes, &file_name),
+                animation_mime(bytes, &data.mime_type),
             )),
             GifSource::Stream(stream) => Some(rememberStreamItem(stream, &data.mime_type)),
             GifSource::Loading | GifSource::Missing => None,

@@ -1563,35 +1563,8 @@ pub fn load_cached_message_media(chat: ChatId, message_id: i64) -> Option<Shared
 #[must_use]
 pub fn sniff_media_mime(bytes: &[u8], file_name: &str) -> &'static str {
     let lower = file_name.to_ascii_lowercase();
-    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
-        let brand = &bytes[8..12];
-        if matches!(brand, b"M4A " | b"M4B " | b"M4P ") || lower.ends_with(".m4a") {
-            return "audio/mp4";
-        }
-        if brand == b"qt  " || lower.ends_with(".mov") {
-            return "video/quicktime";
-        }
-        return "video/mp4";
-    }
-    if bytes.len() >= 4 && bytes[0..4] == [0x1a, 0x45, 0xdf, 0xa3] {
-        return "video/webm";
-    }
-    if bytes.len() >= 4 && &bytes[0..4] == b"OggS" {
-        return OGG_MIME;
-    }
-    if bytes.len() >= 4 && &bytes[0..4] == b"fLaC" {
-        return "audio/flac";
-    }
-    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
-        return "audio/wav";
-    }
-    if (bytes.len() >= 3 && &bytes[0..3] == b"ID3")
-        || (bytes.len() >= 2 && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0)
-    {
-        return "audio/mpeg";
-    }
-    if bytes.len() >= 6 && (&bytes[0..6] == b"GIF89a" || &bytes[0..6] == b"GIF87a") {
-        return "image/gif";
+    if let Some(media_type) = container_mime(bytes, &lower) {
+        return media_type;
     }
     if lower.ends_with(".webm") {
         "video/webm"
@@ -1614,6 +1587,47 @@ pub fn sniff_media_mime(bytes: &[u8], file_name: &str) -> &'static str {
     } else {
         "video/mp4"
     }
+}
+
+fn container_mime(bytes: &[u8], lower: &str) -> Option<&'static str> {
+    if bytes.len() >= 12 && &bytes[4..8] == b"ftyp" {
+        let brand = &bytes[8..12];
+        if matches!(brand, b"M4A " | b"M4B " | b"M4P ") || lower.ends_with(".m4a") {
+            return Some("audio/mp4");
+        }
+        if brand == b"qt  " || lower.ends_with(".mov") {
+            return Some("video/quicktime");
+        }
+        return Some("video/mp4");
+    }
+    if bytes.len() >= 4 && bytes[0..4] == [0x1a, 0x45, 0xdf, 0xa3] {
+        return Some("video/webm");
+    }
+    if bytes.len() >= 4 && &bytes[0..4] == b"OggS" {
+        return Some(OGG_MIME);
+    }
+    if bytes.len() >= 4 && &bytes[0..4] == b"fLaC" {
+        return Some("audio/flac");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WAVE" {
+        return Some("audio/wav");
+    }
+    if (bytes.len() >= 3 && &bytes[0..3] == b"ID3")
+        || (bytes.len() >= 2 && bytes[0] == 0xff && (bytes[1] & 0xe0) == 0xe0)
+    {
+        return Some("audio/mpeg");
+    }
+    if bytes.len() >= 6 && (&bytes[0..6] == b"GIF89a" || &bytes[0..6] == b"GIF87a") {
+        return Some("image/gif");
+    }
+    None
+}
+
+/// Chooses the same decoder for an inline animation and its expanded viewer.
+/// An unknown signature retains the declared type so a damaged GIF stays in the image decoder.
+#[must_use]
+pub fn animation_mime<'a>(bytes: &[u8], declared: &'a str) -> &'a str {
+    container_mime(bytes, "").unwrap_or(declared)
 }
 
 /// Telegram's MPEG-4 animations can use the video range cache. Image GIFs

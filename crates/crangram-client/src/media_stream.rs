@@ -91,6 +91,14 @@ impl MediaStream {
         }))
     }
 
+    /// Creates a seekable reader for a complete local file without a second cache read.
+    #[must_use]
+    pub fn from_cached(chat: ChatId, message_id: i64, bytes: &crate::SharedBytes) -> Self {
+        let stream = Self::new(chat, message_id, bytes.len() as u64);
+        stream.0.set(Source::Whole(bytes.to_arc()));
+        stream
+    }
+
     pub(crate) fn pending_reader(&self) -> PendingStream {
         PendingStream(Arc::downgrade(&self.0))
     }
