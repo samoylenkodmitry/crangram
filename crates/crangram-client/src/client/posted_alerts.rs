@@ -175,25 +175,16 @@ impl PostedAlerts {
                 return true;
             };
             let target = Target::Message { chat, id, scope };
-            !target.references_message(|peer, message| {
-                deleted(peer, i64::from(message), (message == id).then_some(date))
-            })
+            !target.deleted(date, &deleted)
         });
-        self.reactions
-            .forget(|chat, id, date| deleted(chat, id, Some(date)));
+        self.reactions.forget(&deleted);
         self.forget_delivered(deleted);
     }
 
     fn forget_delivered(&mut self, deleted: impl Fn(ChatId, i64, Option<i32>) -> bool) {
         self.messages.retain(|_, alerts| {
-            alerts.retain(|&id, alert| {
-                if alert.link.target.references_message(|peer, message| {
-                    deleted(
-                        peer,
-                        i64::from(message),
-                        (message == id).then_some(alert.date),
-                    )
-                }) {
+            alerts.retain(|_, alert| {
+                if alert.link.target.deleted(alert.date, &deleted) {
                     cancel(alert.link);
                     return false;
                 }

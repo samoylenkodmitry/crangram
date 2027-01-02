@@ -22,13 +22,13 @@ pub(super) struct ReactionAlerts {
 }
 
 struct Pending {
-    topic: Option<i32>,
+    scope: MessageScope,
     date: i32,
     recent: Vec<types::MessagePeerReaction>,
 }
 
 struct Alert {
-    topic: Option<i32>,
+    scope: MessageScope,
     date: i32,
     tag: String,
 }
@@ -40,7 +40,7 @@ impl ReactionAlerts {
 
     pub(super) fn discard_topic(&mut self, chat: ChatId, id: i32) {
         self.waiting
-            .retain(|&(peer, _), event| peer != chat || event.topic != Some(id));
+            .retain(|&(peer, _), event| peer != chat || event.scope.topic() != Some(id));
     }
 
     pub(super) fn discard_waiting(&mut self) {
@@ -55,10 +55,11 @@ impl ReactionAlerts {
     }
 
     pub(super) fn read(&mut self, chat: ChatId, topic: Option<i32>) {
-        self.waiting
-            .retain(|&(peer, _), alert| peer != chat || (topic.is_some() && alert.topic != topic));
+        self.waiting.retain(|&(peer, _), alert| {
+            peer != chat || (topic.is_some() && alert.scope.thread_id() != topic)
+        });
         self.posted.retain(|&(peer, _), alert| {
-            if peer == chat && (topic.is_none() || alert.topic == topic) {
+            if peer == chat && (topic.is_none() || alert.scope.thread_id() == topic) {
                 default_notifier().cancel(&alert.tag);
                 return false;
             }
@@ -66,15 +67,26 @@ impl ReactionAlerts {
         });
     }
 
-    pub(super) fn forget(&mut self, deleted: impl Fn(ChatId, i64, i32) -> bool) {
-        self.waiting
-            .retain(|&(chat, id), item| !deleted(chat, i64::from(id), item.date));
+    pub(super) fn forget(&mut self, deleted: impl Fn(ChatId, i64, Option<i32>) -> bool) {
+        self.waiting.retain(|&(chat, id), item| {
+            let target = Target::Message {
+                chat,
+                id,
+                scope: item.scope,
+            };
+            !target.deleted(item.date, &deleted)
+        });
         self.forget_posted(deleted);
     }
 
-    pub(super) fn forget_posted(&mut self, deleted: impl Fn(ChatId, i64, i32) -> bool) {
+    pub(super) fn forget_posted(&mut self, deleted: impl Fn(ChatId, i64, Option<i32>) -> bool) {
         self.posted.retain(|&(chat, id), alert| {
-            if deleted(chat, i64::from(id), alert.date) {
+            let target = Target::Message {
+                chat,
+                id,
+                scope: alert.scope,
+            };
+            if target.deleted(alert.date, &deleted) {
                 default_notifier().cancel(&alert.tag);
                 return false;
             }
@@ -122,13 +134,20 @@ pub(super) fn incoming(
     let Some(recent) = reactions.recent_reactions.as_deref() else {
         return;
     };
-    deliver(c, chat, topic, id, Cow::Borrowed(recent));
+    deliver(c, chat, topic, id, Cow::Borrowed(recent), None);
 }
 
 pub(super) fn settings_ready(c: &mut TelegramClient) {
     let waiting = std::mem::take(&mut c.posted_alerts.reactions.waiting);
     for ((chat, id), alert) in waiting {
-        deliver(c, chat, alert.topic, id, Cow::Owned(alert.recent));
+        deliver(
+            c,
+            chat,
+            alert.scope.thread_id(),
+            id,
+            Cow::Owned(alert.recent),
+            Some(alert.scope),
+        );
     }
 }
 
@@ -138,6 +157,7 @@ fn deliver(
     topic: Option<i32>,
     id: i32,
     recent: Cow<'_, [types::MessagePeerReaction]>,
+    queued_scope: Option<MessageScope>,
 ) {
     let Some(owner) = c.session.user_id else {
         return;
@@ -162,6 +182,12 @@ fn deliver(
         },
         _ => MessageScope::Chat,
     };
+    let target = Target::Message { chat, id, scope };
+    if queued_scope.is_some_and(|original| original != scope)
+        || super::notifications::hidden(c, target)
+    {
+        return;
+    }
     let topic_policy = topic::policy(c, chat, scope.topic());
     if topic_policy == Policy::Unavailable {
         return;
@@ -176,7 +202,7 @@ fn deliver(
             c.posted_alerts.reactions.waiting.insert(
                 (chat, id),
                 Pending {
-                    topic,
+                    scope,
                     date,
                     recent: recent.into_owned(),
                 },
@@ -208,7 +234,7 @@ fn deliver(
     let destination = NotificationLink {
         owner,
         environment: c.session.env,
-        target: Target::Message { chat, id, scope },
+        target,
     }
     .to_string();
     // Reactions and incoming messages have independent read receipts.
@@ -241,5 +267,5 @@ fn deliver(
     c.posted_alerts
         .reactions
         .posted
-        .insert((chat, id), Alert { topic, date, tag });
+        .insert((chat, id), Alert { scope, date, tag });
 }

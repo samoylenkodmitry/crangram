@@ -25,6 +25,13 @@ impl From<Option<i32>> for MessageScope {
 }
 
 impl MessageScope {
+    pub(crate) fn thread_id(self) -> Option<i32> {
+        match self {
+            Self::Topic(id) | Self::Reply(id) => Some(id),
+            Self::Chat => None,
+        }
+    }
+
     pub(crate) fn topic(self) -> Option<i32> {
         match self {
             Self::Topic(id) => Some(id),
@@ -49,6 +56,20 @@ pub(crate) enum Target {
 }
 
 impl Target {
+    pub(crate) fn deleted(
+        self,
+        date: i32,
+        removed: impl Fn(ChatId, i64, Option<i32>) -> bool,
+    ) -> bool {
+        let Self::Message { id, .. } = self else {
+            return false;
+        };
+        // The stored date belongs to the notification's message, never to its root.
+        self.references_message(|peer, message| {
+            removed(peer, i64::from(message), (message == id).then_some(date))
+        })
+    }
+
     pub(crate) fn references_message(self, matches: impl Fn(ChatId, i32) -> bool) -> bool {
         let Self::Message { chat, id, scope } = self else {
             return false;

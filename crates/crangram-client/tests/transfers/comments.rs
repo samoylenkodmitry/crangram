@@ -782,6 +782,128 @@ fn deliver_post(app: &mut SignedIn, id: i32, message: enums::Message) {
     );
 }
 
+fn remove_discussion_root(app: &mut SignedIn, root: i32, pts: i32) {
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::DeleteChannelMessages(
+                types::UpdateDeleteChannelMessages {
+                    channel_id: GROUP,
+                    messages: vec![root],
+                    pts,
+                    pts_count: 1,
+                }
+                .into(),
+            ),
+            date: 1_700_000_000 + pts,
+        }
+        .to_bytes(),
+    );
+}
+
+fn react_to_own_comment(app: &mut SignedIn, id: i32, root: i32) {
+    let mut outgoing = comment(id, root);
+    if let enums::Message::Message(row) = &mut outgoing {
+        row.out = true;
+    }
+    deliver_post(app, id, outgoing);
+    let date = 1_700_000_000 + id;
+    let reaction = types::MessagePeerReaction {
+        big: false,
+        unread: true,
+        my: false,
+        peer_id: enums::Peer::User(types::PeerUser {
+            user_id: super::support::CHAT.stable_key(),
+        }),
+        date,
+        reaction: enums::Reaction::Emoji(types::ReactionEmoji {
+            emoticon: "👍".into(),
+        }),
+    };
+    app.deliver(
+        types::UpdateShort {
+            update: enums::Update::MessageReactions(Box::new(types::UpdateMessageReactions {
+                peer: enums::Peer::Channel(types::PeerChannel { channel_id: GROUP }),
+                msg_id: id,
+                top_msg_id: Some(root),
+                saved_peer_id: None,
+                reactions: types::MessageReactions {
+                    min: false,
+                    can_see_list: false,
+                    reactions_as_tags: false,
+                    results: vec![],
+                    recent_reactions: Some(vec![reaction]),
+                    top_reactors: None,
+                },
+            })),
+            date,
+        }
+        .to_bytes(),
+    );
+}
+
+#[test]
+fn deleting_a_thread_withdraws_its_reactions_before_and_after_settings_arrive() {
+    use crangram_client::NotifyCategory;
+
+    use super::notifications::{Alerts, NotificationHost};
+    let mut app = SignedIn::new(|query| {
+        if calls::<functions::messages::GetDialogs>(query) {
+            let mut page = super::dialogs::forum_dialogs();
+            page.chats.extend(chats());
+            return Reply::Result(page.to_bytes());
+        }
+        if calls::<functions::account::GetReactionsNotifySettings>(query) {
+            return Reply::Hold;
+        }
+        if let Ok(req) = functions::account::GetNotifySettings::from_bytes(query) {
+            if matches!(req.peer, enums::InputNotifyPeer::InputNotifyPeer(_)) {
+                return Reply::FlushOldestHeldResult(
+                    types::ReactionsNotifySettings {
+                        messages_notify_from: Some(enums::ReactionNotificationsFrom::All(
+                            types::ReactionNotificationsFromAll,
+                        )),
+                        stories_notify_from: None,
+                        poll_votes_notify_from: None,
+                        sound: enums::NotificationSound::Default(types::NotificationSoundDefault),
+                        show_previews: false,
+                    }
+                    .to_bytes(),
+                );
+            }
+            return Reply::Result(super::dialogs::settings(0).to_bytes());
+        }
+        Reply::Silence
+    });
+    let alerts = Arc::new(Alerts::default());
+    cranpose_services::set_platform_notifier(Arc::<Alerts>::clone(&alerts));
+    let _guard = NotificationHost;
+    app.client
+        .dispatch(ClientCommand::LoadNotifyCategory(NotifyCategory::Chats));
+    app.client
+        .dispatch(ClientCommand::LoadReactionsNotifySettings);
+    assert!(app.tick_until(|c| {
+        let settings = &c.snapshot_ref().notify_settings;
+        settings.category(NotifyCategory::Chats).loaded
+            && settings.reactions_loading
+            && !c.snapshot_ref().dialogs.is_empty()
+    }));
+    react_to_own_comment(&mut app, ROOT + 10, ROOT);
+    react_to_own_comment(&mut app, ROOT + 11, ROOT + 1);
+    remove_discussion_root(&mut app, ROOT, ROOT + 12);
+    assert!(lock(&alerts.0).is_empty());
+    app.client
+        .dispatch(ClientCommand::LoadPeerNotifySettings(super::support::CHAT));
+    assert!(app.tick_until(|c| c.snapshot_ref().notify_settings.reactions_loaded));
+    {
+        let received = lock(&alerts.0);
+        assert_eq!(received.len(), 1);
+        assert!(received[0].id.starts_with("reaction:"));
+        assert!(received[0].id.ends_with(&format!("/reply/{}", ROOT + 1)));
+    }
+    remove_discussion_root(&mut app, ROOT + 1, ROOT + 13);
+    assert!(lock(&alerts.0).is_empty());
+}
+
 #[test]
 fn a_visible_reply_is_quiet_but_replies_to_other_posts_still_notify() {
     use super::notifications::{Alerts, NotificationHost};
@@ -815,21 +937,7 @@ fn a_visible_reply_is_quiet_but_replies_to_other_posts_still_notify() {
     assert_eq!(lock(&alerts.0).len(), 3);
     deliver_comment(&mut app, last + 4, ROOT);
     assert_eq!(lock(&alerts.0).len(), 3);
-    app.deliver(
-        types::UpdateShort {
-            update: enums::Update::DeleteChannelMessages(
-                types::UpdateDeleteChannelMessages {
-                    channel_id: GROUP,
-                    messages: vec![ROOT],
-                    pts: last + 5,
-                    pts_count: 1,
-                }
-                .into(),
-            ),
-            date: 1_700_000_000 + last + 5,
-        }
-        .to_bytes(),
-    );
+    remove_discussion_root(&mut app, ROOT, last + 5);
     let remaining = lock(&alerts.0);
     assert_eq!(remaining.len(), 1);
     assert!(remaining[0].id.ends_with(&format!("/reply/{}", ROOT + 1)));
