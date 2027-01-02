@@ -322,8 +322,25 @@ fn admin_log_filters_paginates_toggles_antispam_and_reports_false_positive() {
     let fp_dc = Arc::clone(&fp_calls);
     let corr_dc = Arc::clone(&corrupt_next_antispam);
     let rej_dc = Arc::clone(&reject_next_fp);
-
+    const BOT: i64 = 6_000_000_001;
     let mut app = SignedIn::new(move |data| {
+        if crangram_tl::api::functions::help::GetAppConfig::from_bytes(data).is_ok() {
+            let config = enums::JsonValue::JsonObject(types::JsonObject {
+                value: vec![
+                    types::JsonObjectValue {
+                        key: "telegram_antispam_user_id".into(),
+                        value: enums::JsonValue::JsonString(types::JsonString {
+                            value: BOT.to_string(),
+                        }),
+                    },
+                    types::JsonObjectValue {
+                        key: "telegram_antispam_group_size_min".into(),
+                        value: enums::JsonValue::JsonNumber(types::JsonNumber { value: 120.0 }),
+                    },
+                ],
+            });
+            return Reply::Result(types::help::AppConfig { hash: 1, config }.to_bytes());
+        }
         if let Ok(req) = GetDialogs::from_bytes(data)
             && req.folder_id != Some(1)
         {
@@ -403,8 +420,9 @@ fn admin_log_filters_paginates_toggles_antispam_and_reports_false_positive() {
             if req.max_id == 0 && req.events_filter.is_none() && req.q.is_empty() {
                 // Return a full 50-item page (IDs 1050 down to 1001) so has_more == true.
                 let mut events = Vec::with_capacity(50);
-                events.push(make_deleted_event(1050, 601, 777, "Promo link deleted"));
-                for id in (1001..1050).rev() {
+                events.push(make_deleted_event(1050, BOT, 777, "Promo link deleted"));
+                events.push(make_deleted_event(1049, 601, 776, "Manual deletion"));
+                for id in (1001..1049).rev() {
                     events.push(types::ChannelAdminLogEvent {
                         id,
                         date: 1_700_000_000 + (id as i32),
@@ -421,7 +439,10 @@ fn admin_log_filters_paginates_toggles_antispam_and_reports_false_positive() {
                     types::channels::AdminLogResults {
                         events,
                         chats: vec![],
-                        users: vec![sample_user(601, 60_100, "AdminAlice")],
+                        users: vec![
+                            sample_user(601, 60_100, "AdminAlice"),
+                            sample_user(BOT, 60_200, "Anti-spam"),
+                        ],
                     }
                     .to_bytes(),
                 );
@@ -447,7 +468,7 @@ fn admin_log_filters_paginates_toggles_antispam_and_reports_false_positive() {
 
             return Reply::Result(
                 types::channels::AdminLogResults {
-                    events: vec![make_deleted_event(1050, 601, 777, "Spam deleted")],
+                    events: vec![make_deleted_event(1050, BOT, 777, "Spam deleted")],
                     chats: vec![],
                     users: vec![sample_user(601, 60_100, "AdminAlice")],
                 }
@@ -491,13 +512,53 @@ fn admin_log_filters_paginates_toggles_antispam_and_reports_false_positive() {
     app.client.tick();
     assert!(app.tick_until(|c| {
         let s = &c.snapshot_ref().admin_log;
-        s.loaded && s.events.len() == 50 && s.has_more
+        s.loaded && s.events.len() == 50 && s.has_more && s.antispam_user_id == Some(BOT)
     }));
     assert!(!app.client.snapshot_ref().admin_log.antispam_enabled);
     assert!(app.client.snapshot_ref().admin_log.can_manage_antispam);
     assert_eq!(
         app.client.snapshot_ref().admin_log.events[0].deleted_message_id,
         Some(777)
+    );
+
+    for msg_id in [776, 999] {
+        app.client
+            .dispatch(ClientCommand::ReportAntiSpamFalsePositive { chat, msg_id });
+        app.client.tick();
+        assert!(app.client.snapshot_ref().admin_log.error.is_some());
+        assert!(!app.client.snapshot_ref().admin_log.busy);
+    }
+    assert!(lock(&fp_calls).is_empty());
+
+    let membership = |count| {
+        let mut channel = sample_channel(980, 98_000, "Mod Log Group", true);
+        if let enums::Chat::Channel(group) = &mut channel {
+            group.participants_count = Some(count);
+        }
+        types::Updates {
+            updates: vec![],
+            users: vec![],
+            chats: vec![channel],
+            date: 1_700_001_000,
+            seq: 0,
+        }
+        .to_bytes()
+    };
+    app.deliver(membership(119));
+    app.client.dispatch(ClientCommand::SetChannelAntiSpam {
+        chat,
+        enabled: true,
+    });
+    app.client.tick();
+    assert_eq!(
+        app.client.snapshot_ref().admin_log.unmet_antispam_minimum(),
+        Some(120)
+    );
+    assert!(lock(&antispam_calls).is_empty());
+    app.deliver(membership(120));
+    assert_eq!(
+        app.client.snapshot_ref().admin_log.unmet_antispam_minimum(),
+        None
     );
 
     // 2. Paginate older events -> verifies exact max_id == 1001 and appends event #1000.
@@ -541,7 +602,7 @@ fn admin_log_filters_paginates_toggles_antispam_and_reports_false_positive() {
         chat,
         query: "spam".into(),
         filter: delete_only,
-        admin_ids: vec![601],
+        admin_ids: vec![BOT],
     });
     app.client.tick();
     assert!(app.tick_until(|c| {
@@ -551,7 +612,7 @@ fn admin_log_filters_paginates_toggles_antispam_and_reports_false_positive() {
     let reqs = lock(&log_requests);
     assert_eq!(reqs[0], (String::new(), 0, false, vec![]));
     assert_eq!(reqs[1], (String::new(), 1001, false, vec![]));
-    assert_eq!(reqs[2], ("spam".into(), 0, true, vec![601]));
+    assert_eq!(reqs[2], ("spam".into(), 0, true, vec![BOT]));
     drop(reqs);
 
     // 4. Toggle Anti-Spam: first undecodable Updates preserves false; retry enables true.
@@ -588,6 +649,22 @@ fn admin_log_filters_paginates_toggles_antispam_and_reports_false_positive() {
     app.client.tick();
     assert!(app.tick_until(|c| !c.snapshot_ref().admin_log.busy));
     assert!(app.client.snapshot_ref().admin_log.events[0].false_positive_reported);
+    app.client.dispatch(ClientCommand::OpenAdminLog {
+        chat,
+        query: String::new(),
+        filter: AdminLogFilter::all(),
+        admin_ids: Vec::new(),
+    });
+    app.client.tick();
+    assert!(app.tick_until(|c| {
+        let log = &c.snapshot_ref().admin_log;
+        log.loaded && log.query.is_empty() && log.events[0].false_positive_reported
+    }));
+    app.client
+        .dispatch(ClientCommand::ReportAntiSpamFalsePositive { chat, msg_id: 777 });
+    app.client.tick();
+    assert!(!app.client.snapshot_ref().admin_log.busy);
+    assert!(app.client.snapshot_ref().admin_log.error.is_some());
     assert_eq!(*lock(&fp_calls), vec![777, 777]);
 }
 

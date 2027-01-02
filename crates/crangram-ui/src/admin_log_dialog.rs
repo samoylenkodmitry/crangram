@@ -176,15 +176,19 @@ fn LoadedAdminLogBody(
             let sel_actors = selected_admins.clone();
 
             if !state.is_broadcast {
-                let can_toggle = state.can_manage_antispam && !state.busy;
+                let required = state.unmet_antispam_minimum();
+                let can_toggle = state.can_manage_antispam && !state.busy && required.is_none();
+                let note = if !state.can_manage_antispam {
+                    "You need admin rights to change anti-spam.".to_owned()
+                } else if let Some(minimum) = required {
+                    format!("Anti-spam requires at least {minimum} members.")
+                } else {
+                    "Telegram automatically removes suspected spam.".to_owned()
+                };
                 let enabled_now = state.antispam_enabled;
                 SwitchRow(
                     SwitchLabel::new("Aggressive anti-spam", "admin-log-antispam-toggle")
-                        .note(if state.can_manage_antispam {
-                            "Automatically remove spam messages using Telegram filters."
-                        } else {
-                            "Read-only: requires admin rights to change anti-spam."
-                        })
+                        .note(note)
                         .enabled(can_toggle),
                     enabled_now,
                     palette,
@@ -299,8 +303,9 @@ fn LoadedAdminLogBody(
             } else {
                 let can_report = state.can_manage_antispam && !state.busy;
                 for entry in state.events.iter().cloned() {
+                    let deletion = state.antispam_deletion(&entry);
                     key(entry.id, move || {
-                        EventRow(chat, entry.clone(), can_report, vm, palette);
+                        EventRow(chat, entry.clone(), deletion, can_report, vm, palette);
                     });
                 }
             }
@@ -414,13 +419,13 @@ fn FilterPresetRow(
 fn EventRow(
     chat: ChatId,
     entry: AdminLogEntry,
+    deleted_msg_id: Option<i32>,
     can_report: bool,
     vm: Handle<AdminLogViewModel>,
     palette: CrangramPalette,
 ) {
     let badge = category_label(entry.category);
     let event_id = entry.id;
-    let deleted_msg_id = entry.deleted_message_id;
     let reported = entry.false_positive_reported;
 
     Column(

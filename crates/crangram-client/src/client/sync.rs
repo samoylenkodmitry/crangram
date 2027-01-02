@@ -2004,6 +2004,9 @@ fn ingest_profiles(
             if c.admin_log.chat == Some(cid) {
                 c.admin_log.is_broadcast = rec.is_broadcast;
                 c.admin_log.can_manage_antispam = rec.can_manage_antispam;
+                if rec.participants_count.is_some() {
+                    c.admin_log.member_count = rec.participants_count;
+                }
                 c.mark_dirty_slices(DirtySlices::CHAT_INFO);
             }
             c.chats.insert(rec.id, rec);

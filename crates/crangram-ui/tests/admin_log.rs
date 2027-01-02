@@ -75,13 +75,14 @@ fn admin_log_modal_guards_unloaded_and_dispatches_filters_antispam_pagination_an
         loaded: true,
         antispam_enabled: false,
         can_manage_antispam: true,
+        antispam_user_id: Some(602),
         is_broadcast: false,
         has_more: true,
         events: vec![AdminLogEntry {
             id: 1050,
             date: 1_700_000_050,
-            actor_user_id: 601,
-            actor_name: "AdminAlice".into(),
+            actor_user_id: 602,
+            actor_name: "Anti-spam".into(),
             category: AdminLogCategory::Message,
             summary: "Deleted a message".into(),
             detail: Some("Promo link".into()),
@@ -147,6 +148,7 @@ fn admin_log_readonly_disables_antispam_and_false_positive_controls() {
         loaded: true,
         antispam_enabled: false,
         can_manage_antispam: false,
+        antispam_user_id: Some(601),
         is_broadcast: false,
         events: vec![AdminLogEntry {
             id: 1051,
@@ -171,6 +173,21 @@ fn admin_log_readonly_disables_antispam_and_false_positive_controls() {
         .with_snapshots(updates.as_state_flow());
     let mut robot = support::render_commands(editable.clone(), observer, None);
     robot.find_by_tag("admin-log-event-1051").assert_exists();
+    robot.find_by_tag("admin-log-report-fp-778").assert_exists();
+    let mut manual = editable.clone();
+    manual.admin_log.antispam_user_id = Some(602);
+    manual.admin_log.antispam_group_size_min = Some(120);
+    manual.admin_log.member_count = Some(119);
+    updates.set(manual.clone());
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("admin-log-report-fp-778").exists());
+    let _ = robot.find_by_tag("admin-log-antispam-toggle").click();
+    robot.wait_for_motion();
+    assert!(commands.borrow().is_empty());
+    manual.admin_log.antispam_user_id = None;
+    updates.set(manual);
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("admin-log-report-fp-778").exists());
     updates.set(snap);
     robot.wait_for_motion();
     robot.find_by_tag("admin-log-event-1051").assert_exists();

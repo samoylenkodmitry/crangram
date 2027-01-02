@@ -870,7 +870,7 @@ The [offline suite at #208](https://github.com/samoylenkodmitry/crangram/pull/20
 | Request another page of invites | Tested | The client checks exact cursors for second pages. | [Client](crates/crangram-client/tests/transfers/invite_links.rs) |
 | Scroll through large invite lists | Device | An offline 320-point test reaches applicant 51. The client tests overlapping pages of active links, revoked links and applicants. Physical phone checks remain open. | [UI](crates/crangram-ui/tests/invite_links.rs) |
 | Filter recent administrator actions | Tested | The log supports filtering and pagination. | [UI](crates/crangram-ui/tests/admin_log.rs) |
-| Configure antispam and challenge mistakes | Partial | The open log applies changed permissions to anti-spam controls and false-positive reports. Live server enforcement still needs verification. | [UI](crates/crangram-ui/tests/admin_log.rs) · [Client](crates/crangram-client/tests/transfers/admin_log.rs) |
+| Configure antispam and challenge mistakes | Partial | The log checks current rights and [Telegram’s group size limit](https://core.telegram.org/api/config#telegram-antispam-group-size-min). Only deletions by the configured [native bot](https://core.telegram.org/method/channels.reportAntiSpamFalsePositive) offer reports. Confirmed reports survive filter changes in the open log. Server enforcement needs a live group. | [UI](crates/crangram-ui/tests/admin_log.rs) · [Client](crates/crangram-client/tests/transfers/admin_log.rs) |
 
 </details>
 
