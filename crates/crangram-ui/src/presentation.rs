@@ -158,7 +158,9 @@ pub(crate) use notify_settings_view_model::NotifySettingsViewModel;
 pub(crate) use outbox_view_model::{OutboxViewModel, Selection, period_label, repeat_label};
 pub(crate) use passkeys_view_model::PasskeysViewModel;
 pub(crate) use phone_number::PhoneNumber;
-pub(crate) use profile_media_view_model::ProfileMediaViewModel;
+pub(crate) use profile_media_view_model::{
+    ProfileMediaViewModel, ProfilePick, ProfilePreview, ProfileSource,
+};
 pub(crate) use proxy_diagnostics_view_model::ProxyDiagnosticsViewModel;
 pub(crate) use rich_documents_view_model::RichDocumentsViewModel;
 pub(crate) use search_author::SearchAuthor;

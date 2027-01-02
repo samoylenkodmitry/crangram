@@ -4,6 +4,10 @@
 
 use std::{cell::RefCell, rc::Rc};
 
+#[path = "support/profile_settings.rs"]
+mod profile_settings;
+#[path = "support/settings.rs"]
+mod settings_page;
 mod support;
 
 use crangram_client::{
@@ -454,6 +458,64 @@ fn sample_video() -> Vec<u8> {
         .collect();
     crangram_client::recompress_rgba_video(&frames, MediaQuality::Original)
         .expect("encode test mp4")
+}
+
+#[test]
+fn profile_video_publishes_only_the_reviewed_frame_and_audience() {
+    use crangram_client::{ProfileMediaState, ProfilePhotoVisibility};
+    let clip = sample_video();
+    let item = (
+        "avatar.mp4".to_owned(),
+        "video/mp4".to_owned(),
+        clip.clone(),
+    );
+    let picker = SequencePicker {
+        items: std::sync::Mutex::new([item.clone(), item].into()),
+    };
+    let _guard = PickerGuard;
+    set_platform_file_picker(Rc::new(picker));
+    let snap = profile_settings::settings_snapshot(ProfileMediaState {
+        photos_loaded: true,
+        ..ProfileMediaState::default()
+    });
+    let uploads = Rc::new(RefCell::new(Vec::new()));
+    let sink = Rc::clone(&uploads);
+    let mut robot = render(snap, move |command| {
+        if let ClientCommand::UploadProfileMedia {
+            visibility,
+            video_start_ts,
+            bytes,
+            ..
+        } = command
+        {
+            sink.borrow_mut().push((visibility, video_start_ts, bytes));
+        }
+    });
+    robot.set_viewport(420, 780);
+    support::open_settings(&mut robot);
+    settings_page::tap_setting(&mut robot, "settings-profile-media");
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("profile-vis-fallback").click());
+    robot.wait_for_motion();
+    for action in ["profile-preview-cancel", "profile-preview-publish"] {
+        assert!(robot.find_by_tag("profile-upload-video").click());
+        robot.wait_for_motion();
+        robot
+            .find_by_tag("profile-audience-warning")
+            .assert_exists();
+        assert!(robot.find_by_tag("profile-cover-next").click());
+        robot.wait_for_motion();
+        robot
+            .find_by_text("Cover frame 2 of 6 · 0.500 s")
+            .assert_exists();
+        assert!(uploads.borrow().is_empty());
+        assert!(robot.find_by_tag(action).click());
+        robot.wait_for_motion();
+    }
+    assert_eq!(
+        *uploads.borrow(),
+        vec![(ProfilePhotoVisibility::PublicFallback, Some(0.5), clip)]
+    );
 }
 
 #[test]

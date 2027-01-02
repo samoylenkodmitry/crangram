@@ -14,7 +14,24 @@ pub(crate) async fn read_while(
     failed: &'static str,
     current: impl Fn() -> bool,
 ) -> Result<Vec<u8>, &'static str> {
-    let limit = crangram_client::media::MAX_FILE_BYTES;
+    read_bounded(
+        handle,
+        crangram_client::media::MAX_FILE_BYTES,
+        too_large,
+        failed,
+        current,
+    )
+    .await
+}
+
+/// Apply a smaller recipient-specific limit before a provider allocates the whole file.
+pub(crate) async fn read_bounded(
+    handle: cranpose_services::ContentHandle,
+    limit: usize,
+    too_large: &'static str,
+    failed: &'static str,
+    current: impl Fn() -> bool,
+) -> Result<Vec<u8>, &'static str> {
     if handle.metadata().len.is_some_and(|len| len > limit as u64) {
         return Err(too_large);
     }

@@ -18,8 +18,6 @@ use crate::{
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Change {
-    Photo,
-    Video,
     Publish(i64),
     Delete(i64),
     RemovePublic(i64),
@@ -32,57 +30,6 @@ pub(super) enum Slot {
 }
 
 type Pending = MutableState<Option<Change>>;
-
-#[composable]
-pub(super) fn UploadControls(
-    visibility: ProfilePhotoVisibility,
-    pending: Pending,
-    blocked: bool,
-    palette: CrangramPalette,
-    vm: Handle<ProfileMediaViewModel>,
-) {
-    if let Some(change @ (Change::Photo | Change::Video)) = pending.get() {
-        ConfirmChange(change, false, pending, palette, vm);
-        return;
-    }
-    FlowRow(
-        Modifier::empty().fill_max_width(),
-        FlowSpec::new()
-            .main_axis_spacing(8.0)
-            .cross_axis_spacing(6.0),
-        move || {
-            for (video, label, tag) in [
-                (false, "Upload Photo", "profile-upload-photo"),
-                (true, "Upload Video", "profile-upload-video"),
-            ] {
-                PillButtonEnabled(
-                    label.to_owned(),
-                    if video {
-                        palette.surface_elevated
-                    } else {
-                        palette.accent
-                    },
-                    if video {
-                        palette.accent_text
-                    } else {
-                        palette.text_on_accent
-                    },
-                    !blocked,
-                    Modifier::empty().test_tag(tag),
-                    move || {
-                        if visibility.is_fallback() {
-                            pending.set(Some(if video { Change::Video } else { Change::Photo }));
-                        } else if video {
-                            vm.get().on_pick_profile_video(visibility);
-                        } else {
-                            vm.get().on_pick_profile_photo(visibility);
-                        }
-                    },
-                );
-            }
-        },
-    );
-}
 
 #[composable]
 pub(super) fn PhotoCard(
@@ -238,14 +185,6 @@ fn ConfirmChange(
     vm: Handle<ProfileMediaViewModel>,
 ) {
     let (prompt, label) = match change {
-        Change::Photo => (
-            "People who cannot see your main photo will see the photo you choose next.",
-            "Choose public photo",
-        ),
-        Change::Video => (
-            "People who cannot see your main photo will see the video you choose next.",
-            "Choose public video",
-        ),
         Change::Publish(_) => (
             "People who cannot see your main photo will see this image. This replaces your public photo.",
             "Set public photo",
@@ -297,8 +236,6 @@ fn ConfirmChange(
                     pending.set(None);
                     let visibility = ProfilePhotoVisibility::PublicFallback;
                     match change {
-                        Change::Photo => vm.get().on_pick_profile_photo(visibility),
-                        Change::Video => vm.get().on_pick_profile_video(visibility),
                         Change::Publish(id) => vm.get().on_set_active_photo(id, visibility),
                         Change::RemovePublic(id) | Change::Delete(id) => {
                             vm.get().on_delete_photo(id)

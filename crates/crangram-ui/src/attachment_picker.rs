@@ -21,7 +21,7 @@ struct Request {
 impl Request {
     fn fallback_name(&self) -> &'static str {
         match self.target {
-            AttachmentTarget::ProfileVideo(_) | AttachmentTarget::RoundVideo(_) => "video.mp4",
+            AttachmentTarget::RoundVideo(_) => "video.mp4",
             AttachmentTarget::Ringtone => "sound.mp3",
             _ if self.options.kind == AttachmentKind::File => "attachment",
             _ => "photo.jpg",
@@ -117,7 +117,6 @@ fn chooser(target: &AttachmentTarget, kind: AttachmentKind) -> FilePickerOptions
     use AttachmentTarget::*;
     let picker = FilePickerOptions::default();
     let (title, label, extensions): (_, _, &[&str]) = match target {
-        ProfileVideo(_) => ("Choose profile video", "Videos", &["mp4", "mov"]),
         RoundVideo(_) => ("Choose round video note", "Videos", &["mp4", "mov"]),
         Ringtone => (
             "Choose notification sound",
@@ -128,11 +127,6 @@ fn chooser(target: &AttachmentTarget, kind: AttachmentKind) -> FilePickerOptions
             "Choose contact photo",
             "Images",
             &["jpg", "jpeg", "png", "webp", "bmp"],
-        ),
-        ProfilePhoto(_) => (
-            "Choose profile photo",
-            "Images",
-            &["jpg", "jpeg", "png", "webp"],
         ),
         MediaEditor(_) => (
             "Edit photo or video",
