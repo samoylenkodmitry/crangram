@@ -1016,6 +1016,10 @@ pub(crate) enum PendingRpc {
     DeleteAccount {
         seq: u64,
     },
+    AdminLogConfig {
+        chat: ChatId,
+        generation: u64,
+    },
     GetAdminLogFull {
         chat: ChatId,
         generation: u64,
@@ -1665,6 +1669,7 @@ pub struct TelegramClient {
     pub(crate) chat_invites: Option<crate::ChatInvitesState>,
     pub(crate) invite_requester_cache: HashMap<i64, enums::InputUser>,
     pub(crate) admin_log: crate::AdminLogState,
+    admin_log_reported: HashSet<(i64, i32)>,
     pub(crate) admin_log_user_cache: HashMap<i64, i64>,
     pub(crate) admin_log_load_gen: u64,
     pub(crate) chat_stats: chat_stats::ChatStatsStore,
@@ -2171,6 +2176,7 @@ impl TelegramClient {
             chat_invites: None,
             invite_requester_cache: HashMap::new(),
             admin_log: crate::AdminLogState::default(),
+            admin_log_reported: HashSet::new(),
             admin_log_user_cache: HashMap::new(),
             admin_log_load_gen: 0,
             chat_stats: chat_stats::ChatStatsStore::default(),
@@ -6284,6 +6290,9 @@ impl TelegramClient {
             PendingRpc::DeleteAccount { seq } => {
                 account_lifecycle::on_delete_account_result(self, seq, body);
             }
+            PendingRpc::AdminLogConfig { chat, generation } => {
+                admin_log::on_config_result(self, chat, generation, body);
+            }
             PendingRpc::GetAdminLogFull { chat, generation } => {
                 admin_log::on_full_result(self, chat, generation, body);
             }
@@ -7805,6 +7814,7 @@ impl TelegramClient {
                 account_lifecycle::on_delete_account_error(self, seq, &error);
                 return;
             }
+            PendingRpc::AdminLogConfig { .. } => return,
             PendingRpc::GetAdminLogFull { chat, generation } => {
                 admin_log::on_load_error(self, chat, generation, &error);
                 return;

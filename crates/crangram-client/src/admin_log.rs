@@ -179,7 +179,7 @@ pub struct AdminLogEntry {
     pub summary: String,
     /// Optional detail body (e.g., old -> new value or deleted message preview).
     pub detail: Option<String>,
-    /// Deleted message ID when `action` is `DeleteMessage` (eligible for antispam false-positive report).
+    /// Deleted message ID for any deletion, including a manual one.
     pub deleted_message_id: Option<i32>,
     /// Whether this deleted message was already reported as an antispam false positive in this session.
     pub false_positive_reported: bool,
@@ -223,6 +223,12 @@ pub struct AdminLogState {
     pub status_message: Option<String>,
     /// Whether Telegram Aggressive Anti-Spam is currently enabled for this supergroup.
     pub antispam_enabled: bool,
+    /// Telegram's native anti-spam bot from the active account's app configuration.
+    pub antispam_user_id: Option<i64>,
+    /// Minimum member count required to enable anti-spam, when supplied by Telegram.
+    pub antispam_group_size_min: Option<u32>,
+    /// Latest known group size from full metadata or a membership update.
+    pub member_count: Option<i32>,
     /// Whether the logged-in user has rights to toggle antispam or report false positives.
     pub can_manage_antispam: bool,
     /// Whether the chat is a broadcast channel (antispam toggle applies to supergroups).
@@ -231,4 +237,22 @@ pub struct AdminLogState {
     pub events: Vec<AdminLogEntry>,
     /// Whether older pages may still exist on Telegram.
     pub has_more: bool,
+}
+
+impl AdminLogState {
+    /// Identifies a deletion by Telegram's native bot. A missing bot ID proves nothing.
+    pub fn antispam_deletion(&self, entry: &AdminLogEntry) -> Option<i32> {
+        if self.is_broadcast || self.antispam_user_id? != entry.actor_user_id {
+            return None;
+        }
+        entry.deleted_message_id.filter(|id| *id > 0)
+    }
+
+    /// Returns the required group size when Telegram's limit prevents enabling anti-spam.
+    /// A group below the minimum can still disable an existing setting.
+    pub fn unmet_antispam_minimum(&self) -> Option<u32> {
+        let minimum = self.antispam_group_size_min?;
+        let members = u32::try_from(self.member_count?).ok()?;
+        (!self.antispam_enabled && members < minimum).then_some(minimum)
+    }
 }

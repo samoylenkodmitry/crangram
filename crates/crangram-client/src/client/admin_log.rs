@@ -53,6 +53,7 @@ pub(crate) fn handle_open_or_filter(
     let switching_chat = c.admin_log.chat != Some(chat);
     if switching_chat {
         c.admin_log_user_cache.clear();
+        c.admin_log_reported.clear();
     }
     c.admin_log_load_gen = c.admin_log_load_gen.wrapping_add(1);
     let generation = c.admin_log_load_gen;
@@ -64,7 +65,12 @@ pub(crate) fn handle_open_or_filter(
     } else {
         c.admin_log.actors.clone()
     };
-    let preserved_antispam = !switching_chat && c.admin_log.antispam_enabled;
+    let previous = (!switching_chat).then_some(&c.admin_log);
+    let antispam_user_id = previous.and_then(|log| log.antispam_user_id);
+    let antispam_group_size_min = previous.and_then(|log| log.antispam_group_size_min);
+    let member_count = previous
+        .and_then(|log| log.member_count)
+        .or_else(|| rec.and_then(|r| r.participants_count));
 
     c.admin_log = AdminLogState {
         chat: Some(chat),
@@ -75,10 +81,13 @@ pub(crate) fn handle_open_or_filter(
         loaded: false,
         loading: true,
         loading_more: false,
-        busy: false,
+        busy: has_pending_mutations(&c.pending_rpcs, chat),
         error: None,
         status_message: None,
-        antispam_enabled: preserved_antispam,
+        antispam_enabled: previous.is_some_and(|log| log.antispam_enabled),
+        antispam_user_id,
+        antispam_group_size_min,
+        member_count,
         can_manage_antispam,
         is_broadcast,
         events: Vec::new(),
@@ -117,6 +126,15 @@ pub(crate) fn handle_open_or_filter(
         Some(resolved)
     };
 
+    // Optional policy metadata must not hold up the log if it is unavailable.
+    if !is_broadcast && antispam_user_id.is_none() {
+        let _ = tracked_rpc(
+            &mut c.link,
+            &mut c.pending_rpcs,
+            &functions::help::GetAppConfig { hash: 0 },
+            PendingRpc::AdminLogConfig { chat, generation },
+        );
+    }
     let mut first_error: Option<String> = None;
     if switching_chat
         && let Err(err) = tracked_rpc(
@@ -163,9 +181,7 @@ pub(crate) fn handle_open_or_filter(
 
 pub(crate) fn handle_close(c: &mut TelegramClient) {
     if c.admin_log.chat.is_some() {
-        c.admin_log_load_gen = c.admin_log_load_gen.wrapping_add(1);
-        c.admin_log = AdminLogState::default();
-        c.admin_log_user_cache.clear();
+        clear_state(c);
         c.mark_dirty_slices(DirtySlices::CHAT_INFO);
     }
 }
@@ -241,6 +257,34 @@ pub(crate) fn handle_load_more(c: &mut TelegramClient, chat: ChatId) {
     c.mark_dirty_slices(DirtySlices::CHAT_INFO);
 }
 
+pub(super) fn on_config_result(c: &mut TelegramClient, chat: ChatId, generation: u64, body: &[u8]) {
+    use enums::{JsonValue, help::AppConfig};
+    if generation != c.admin_log_load_gen || c.admin_log.chat != Some(chat) {
+        return;
+    }
+    let Ok(AppConfig::AppConfig(config)) = AppConfig::from_bytes(body) else {
+        return;
+    };
+    let JsonValue::JsonObject(object) = config.config else {
+        return;
+    };
+    let mut ids = object
+        .value
+        .iter()
+        .filter(|field| field.key == "telegram_antispam_user_id");
+    if let Some(types::JsonObjectValue {
+        value: JsonValue::JsonString(id),
+        ..
+    }) = ids.next()
+        && ids.next().is_none()
+    {
+        c.admin_log.antispam_user_id = id.value.parse::<i64>().ok().filter(|id| *id > 0);
+    }
+    c.admin_log.antispam_group_size_min =
+        crate::account_limits::quota(&object.value, "telegram_antispam_group_size_min");
+    c.mark_dirty_slices(DirtySlices::CHAT_INFO);
+}
+
 pub(crate) fn on_full_result(c: &mut TelegramClient, chat: ChatId, generation: u64, body: &[u8]) {
     if generation != c.admin_log_load_gen || c.admin_log.chat != Some(chat) {
         return;
@@ -259,6 +303,7 @@ pub(crate) fn on_full_result(c: &mut TelegramClient, chat: ChatId, generation: u
 
     if let enums::ChatFull::ChannelFull(full) = resp.full_chat {
         c.admin_log.antispam_enabled = full.antispam;
+        c.admin_log.member_count = full.participants_count.or(c.admin_log.member_count);
     }
     finish_load_success(c, chat, generation, AdminLogPageMode::Replace);
 }
@@ -335,6 +380,12 @@ pub(crate) fn handle_set_antispam(c: &mut TelegramClient, chat: ChatId, setting:
         set_error(c, "Aggressive Anti-Spam applies only to supergroups");
         return;
     }
+    if setting == AntiSpamSetting::Enabled
+        && let Some(minimum) = c.admin_log.unmet_antispam_minimum()
+    {
+        set_error(c, &format!("Anti-spam requires at least {minimum} members"));
+        return;
+    }
     let ChatId::Channel(cid) = chat else {
         return;
     };
@@ -393,8 +444,13 @@ pub(crate) fn handle_report_false_positive(c: &mut TelegramClient, chat: ChatId,
     if !require_antispam_permission(c, chat) {
         return;
     }
-    if msg_id <= 0 {
-        set_error(c, "Invalid message ID for false-positive report");
+    if !c.admin_log.events.iter().any(|entry| {
+        !entry.false_positive_reported && c.admin_log.antispam_deletion(entry) == Some(msg_id)
+    }) {
+        set_error(
+            c,
+            "Choose an unreported deletion by Telegram’s anti-spam bot",
+        );
         return;
     }
     let ChatId::Channel(cid) = chat else {
@@ -439,9 +495,12 @@ pub(crate) fn on_report_false_positive_result(
         return;
     }
     if c.admin_log.chat == Some(chat) {
-        for entry in &mut c.admin_log.events {
-            if entry.deleted_message_id == Some(msg_id) {
-                entry.false_positive_reported = true;
+        if let Some(bot) = c.admin_log.antispam_user_id {
+            c.admin_log_reported.insert((bot, msg_id));
+            for entry in &mut c.admin_log.events {
+                if entry.actor_user_id == bot && entry.deleted_message_id == Some(msg_id) {
+                    entry.false_positive_reported = true;
+                }
             }
         }
         c.admin_log.error = None;
@@ -469,6 +528,7 @@ pub(crate) fn clear_state(c: &mut TelegramClient) {
     c.admin_log_load_gen = c.admin_log_load_gen.wrapping_add(1);
     c.admin_log = AdminLogState::default();
     c.admin_log_user_cache.clear();
+    c.admin_log_reported.clear();
 }
 
 fn finish_load_success(
@@ -544,7 +604,8 @@ fn decode_event(c: &TelegramClient, event: &types::ChannelAdminLogEvent) -> Admi
         summary,
         detail,
         deleted_message_id,
-        false_positive_reported: false,
+        false_positive_reported: deleted_message_id
+            .is_some_and(|id| c.admin_log_reported.contains(&(event.user_id, id))),
     }
 }
 
