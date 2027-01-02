@@ -584,6 +584,161 @@ fn broadcast_at(dc: Option<i32>) -> Reply {
 }
 
 #[test]
+fn a_story_listener_joins_only_the_displayed_stream_and_stops_when_it_ends() {
+    let now = cranpose_services::unix_time_secs() as i32;
+    let peer = ChatId::Channel(CHANNEL_ID);
+    let joins = Arc::new(Mutex::new(Vec::new()));
+    let recorded = Arc::clone(&joins);
+    let opened = Arc::new(Mutex::new(Vec::new()));
+    let requests = Arc::clone(&opened);
+    let mut app = SignedIn::new(move |body| {
+        if let Ok(req) = GetGroupCall::from_bytes(body)
+            && let enums::InputGroupCall::InputGroupCall(call) = req.call
+        {
+            let mut seen = lock(&requests);
+            seen.push(call.id);
+            if call.id != CALL_ID {
+                return Reply::Silence;
+            }
+            return broadcast_at((seen.len() > 1).then_some(2));
+        }
+        if let Ok(req) = JoinGroupCall::from_bytes(body) {
+            assert!(req.muted && req.video_stopped && req.invite_hash.is_none());
+            assert!(matches!(req.join_as, enums::InputPeer::Self_(_)));
+            if let enums::InputGroupCall::InputGroupCall(call) = req.call {
+                lock(&recorded).push(call.id);
+            }
+            return connection::rtmp();
+        }
+        if GetGroupCallStreamChannels::from_bytes(body).is_ok() {
+            return Reply::Result(
+                types::phone::GroupCallStreamChannels { channels: vec![] }.to_bytes(),
+            );
+        }
+        Reply::Silence
+    });
+    let owner = || {
+        enums::Peer::Channel(types::PeerChannel {
+            channel_id: CHANNEL_ID,
+        })
+    };
+    let media = types::MessageMediaVideoStream {
+        rtmp_stream: true,
+        call: enums::InputGroupCall::InputGroupCall(types::InputGroupCall {
+            id: CALL_ID,
+            access_hash: CALL_HASH,
+        }),
+    }
+    .into();
+    let mut story = super::stories::broadcast_story(24, now, media);
+    if let enums::StoryItem::StoryItem(row) = &mut story {
+        row.out = false;
+    }
+    let update = |story| {
+        types::UpdateShort {
+            update: types::UpdateStory {
+                peer: owner(),
+                story,
+            }
+            .into(),
+            date: now,
+        }
+        .to_bytes()
+    };
+    app.deliver(update(story));
+    app.client.dispatch(ClientCommand::OpenStoryViewer {
+        peer,
+        story_id: Some(24),
+    });
+    app.client.tick();
+    let stream = app
+        .client
+        .snapshot_ref()
+        .stories
+        .peers
+        .iter()
+        .find(|p| p.peer == peer)
+        .and_then(|tray| tray.stories.first())
+        .and_then(|story| story.broadcast())
+        .expect("live story");
+    let mut old = stream;
+    old.target.id -= 1;
+    app.client.dispatch(ClientCommand::OpenStoryBroadcast(old));
+    app.client.tick();
+    assert!(!app.client.snapshot_ref().group_call.open);
+    app.client
+        .dispatch(ClientCommand::OpenStoryBroadcast(stream));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|room| {
+                room.kind == GroupCallKind::LiveStory && !room.joined && !room.can_manage
+            })
+    }));
+    let mut other = sample_group_call(None, false, None);
+    if let enums::GroupCall::GroupCall(row) = &mut other {
+        row.id = CALL_ID + 1;
+    }
+    app.deliver(
+        types::UpdateShort {
+            update: types::UpdateGroupCall {
+                live_story: false,
+                peer: Some(owner()),
+                call: other,
+            }
+            .into(),
+            date: now,
+        }
+        .to_bytes(),
+    );
+    app.client
+        .dispatch(ClientCommand::LoadGroupCallStreamChannels);
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|room| {
+                room.kind == GroupCallKind::LiveStory && room.stream_dc_id == Some(2)
+            })
+    }));
+    app.client.dispatch(ClientCommand::JoinStoryBroadcast(old));
+    app.client.dispatch(ClientCommand::JoinGroupCall {
+        mode: GroupCallJoinMode::Speaker,
+        invite_hash: None,
+    });
+    app.client.tick();
+    assert!(lock(&joins).is_empty());
+    app.client
+        .dispatch(ClientCommand::JoinStoryBroadcast(stream));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .group_call
+            .room
+            .as_ref()
+            .is_some_and(|r| r.joined && r.join_mode == GroupCallJoinMode::ListenerViewer)
+    }));
+    assert_eq!(lock(&joins).as_slice(), &[CALL_ID]);
+    app.deliver(update(enums::StoryItem::Deleted(types::StoryItemDeleted {
+        id: 24,
+    })));
+    assert!(app.client.snapshot_ref().group_call.room.is_none());
+    assert!(
+        app.client
+            .snapshot_ref()
+            .group_call
+            .watching_story
+            .is_none()
+    );
+    app.client.dispatch(ClientCommand::CloseGroupCallSheet);
+    app.client.dispatch(ClientCommand::OpenGroupCallSheet(peer));
+    assert!(app.tick_until(|_| lock(&opened).last() == Some(&(CALL_ID + 1))));
+    assert_eq!(app.client.snapshot_ref().group_call.target_chat, Some(peer));
+}
+
+#[test]
 fn a_stream_on_another_dc_never_sends_discovery_to_the_home_connection() {
     use crangram_mtproto::{DcId, Environment, dc_endpoint};
     let mut app = SignedIn::new(|data| {

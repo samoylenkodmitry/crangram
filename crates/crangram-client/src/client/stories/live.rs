@@ -12,6 +12,7 @@ use crate::client::notifications;
 pub(in crate::client) fn update(c: &mut TelegramClient, update: &types::UpdateStory) {
     let peer = peer_to_chat_id(&update.peer);
     super::super::story_extras::live::observe(c, peer, &update.story);
+    super::super::group_calls::listener::observe(c, peer, &update.story);
     if !matches!(peer, ChatId::User(_) | ChatId::Channel(_)) {
         return;
     }

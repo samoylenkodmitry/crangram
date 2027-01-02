@@ -1495,6 +1495,16 @@ fn extract_story_media(
     media: &enums::MessageMedia,
 ) -> (StoryMediaKind, String, Option<SharedBytes>) {
     match media {
+        enums::MessageMedia::VideoStream(stream) => {
+            match super::group_calls::extract_input_group_call(&stream.call) {
+                Some(call) => (StoryMediaKind::Live(call), "Live story".to_owned(), None),
+                None => (
+                    StoryMediaKind::Other,
+                    "Live story unavailable".to_owned(),
+                    None,
+                ),
+            }
+        }
         enums::MessageMedia::Photo(mp) => {
             let thumb = mp.photo.as_ref().and_then(|p| match p {
                 enums::Photo::Photo(photo) => photo.sizes.iter().find_map(|sz| match sz {

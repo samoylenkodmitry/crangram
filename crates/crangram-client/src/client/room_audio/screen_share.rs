@@ -78,7 +78,10 @@ pub(super) fn available(room: &ActiveGroupCall) -> bool {
 }
 
 fn can_present(room: &ActiveGroupCall) -> bool {
-    room.joined && !room.rtmp_stream && room.media_mode == Some(GroupCallMediaMode::WebRtc)
+    room.joined
+        && room.kind != crate::GroupCallKind::LiveStory
+        && !room.rtmp_stream
+        && room.media_mode == Some(GroupCallMediaMode::WebRtc)
 }
 
 fn permitted(c: &TelegramClient, visit: u64) -> bool {

@@ -5041,6 +5041,10 @@ pub enum ClientCommand {
     },
     /// Closes the Story Viewer overlay (`B04`).
     CloseStoryViewer,
+    /// Opens a live story preview. Only an explicit viewer join enters the call.
+    OpenStoryBroadcast(crate::StoryBroadcast),
+    /// Joins the live story shown on the preview as a listener.
+    JoinStoryBroadcast(crate::StoryBroadcast),
     /// Sends or clears an emoji reaction on a story (`stories.sendReaction`, `B04`).
     ReactToStory {
         /// Story owner peer.

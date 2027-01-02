@@ -109,7 +109,14 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
                             if !floating {
                                 let close_btn = close_col.clone();
                                 let header_title = state.room.as_ref().map_or_else(
-                                    || "Group Call & Live Broadcast".to_owned(),
+                                    || {
+                                        (if state.watching_story.is_some() {
+                                            "Live Story"
+                                        } else {
+                                            "Group Call & Live Broadcast"
+                                        })
+                                        .to_owned()
+                                    },
                                     |r| r.title.clone(),
                                 );
                                 let header_badge = state.room.as_ref().map(|r| r.kind.label());
@@ -228,7 +235,11 @@ pub(crate) fn GroupCallSlot(services: Handle<AppServices>, palette: CrangramPale
                                 );
                             } else if state.loading {
                                 Text(
-                                    "Loading conference…",
+                                    if state.watching_story.is_some() {
+                                        "Loading live story…"
+                                    } else {
+                                        "Loading conference…"
+                                    },
                                     Modifier::empty().test_tag("group-call-loading"),
                                     text_style(12.5, FontWeight::MEDIUM, palette.text_secondary),
                                 );
@@ -384,7 +395,10 @@ fn ActiveRoomBody(
             let count_text = format!(
                 "{} {}",
                 room.participants_count,
-                if room.kind == GroupCallKind::LiveStream {
+                if matches!(
+                    room.kind,
+                    GroupCallKind::LiveStream | GroupCallKind::LiveStory
+                ) {
                     "viewers"
                 } else {
                     "participants"
@@ -491,12 +505,13 @@ fn ActiveRoomBody(
     let joined = room.joined;
     let hand_raised = room.self_hand_raised;
     let is_conference = room.kind == GroupCallKind::Conference;
+    let story = state.watching_story;
     // The room, controls and symbols belong to one published call snapshot.
     let conference = state.joined_conference();
-    if let Some(audio) = state
-        .audio
-        .filter(|audio| !is_conference || conference.is_some_and(|chat| chat.visit == audio.visit))
-    {
+    if let Some(audio) = state.audio.filter(|audio| {
+        story.is_none()
+            && (!is_conference || conference.is_some_and(|chat| chat.visit == audio.visit))
+    }) {
         let unmute = if !audio.microphone && audio.ready && !audio.changing && !busy {
             Some(rememberMicrophoneControl(audio.visit, move || {
                 vm.get().on_toggle_microphone(audio);
@@ -604,7 +619,27 @@ fn ActiveRoomBody(
                 .main_axis_spacing(6.0)
                 .cross_axis_spacing(6.0),
             move || {
-                if !joined {
+                if let Some(destination) = story {
+                    if joined {
+                        PillButtonEnabled(
+                            "Leave live story".to_owned(),
+                            palette.danger_red,
+                            palette.text_on_accent,
+                            !busy,
+                            Modifier::empty().test_tag("group-call-leave"),
+                            move || vm.get().on_leave(),
+                        );
+                    } else {
+                        PillButtonEnabled(
+                            "Join as listener".to_owned(),
+                            palette.accent,
+                            palette.text_on_accent,
+                            !busy,
+                            Modifier::empty().test_tag("story-join-listener"),
+                            move || vm.get().on_join_story(destination),
+                        );
+                    }
+                } else if !joined {
                     PillButtonEnabled(
                         "Join voice muted".to_owned(),
                         palette.accent,
@@ -929,7 +964,7 @@ fn ActiveRoomBody(
     );
 
     // Live stream comments overlay (L884) and external RTMP broadcaster card (L885).
-    if !is_conference {
+    if !is_conference && (story.is_none() || joined) {
         let receipt = state
             .comment_sent
             .filter(|(call, _)| *call == call_ref)
