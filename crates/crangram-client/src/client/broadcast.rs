@@ -209,6 +209,7 @@ pub(super) fn play(c: &mut TelegramClient, call: GroupCallRef) {
         return;
     };
     let at = playback_start(room, edge);
+    super::messaging::interrupt_for_call(c);
     c.group_call.broadcast = Some(crate::BroadcastPlayback {
         generation: c.broadcast.sequence.wrapping_add(1),
         intent: BroadcastIntent::Play,
@@ -241,6 +242,9 @@ pub(super) fn set_intent(c: &mut TelegramClient, generation: u64, intent: Broadc
         && room.has_broadcast_timeline()
     {
         room.replay_timestamp_ms = Some(part.at_ms);
+    }
+    if intent == BroadcastIntent::Play {
+        super::messaging::interrupt_for_call(c);
     }
     c.mark_dirty_slices(DirtySlices::CALL);
 }

@@ -50,15 +50,15 @@ use cranpose_services::{
 pub(crate) use round_video::{InlineRoundVideoSurface, NOTE_SIZE, RoundVideoHost};
 
 #[cfg(feature = "video")]
-use crate::presentation::{AudioTransport, VideoCursor, VideoQualityChoice};
+use crate::presentation::{VideoCursor, VideoQualityChoice};
 #[cfg(not(feature = "video"))]
 use crate::{icons::VectorIcon, widgets::format_duration};
 use crate::{
     icons::{IconButtonSpec, IconKind, VectorIconButton, VectorIconButtonWithModifier},
     motion::{Entrance, entering},
     presentation::{
-        ActiveAudio, ActiveRoundVideo, ActiveVideo, MediaPlayerViewModel, VideoDisplayMode,
-        VideoRotation,
+        ActiveAudio, ActiveRoundVideo, ActiveVideo, AudioTransport, MediaPlayerViewModel,
+        VideoDisplayMode, VideoRotation,
     },
     switch_row::{InlineSwitch, SwitchLabel},
     theme::{CrangramPalette, text_style},
@@ -160,6 +160,35 @@ pub(crate) fn GlobalAudioBar(media_vm: Handle<MediaPlayerViewModel>, palette: Cr
     let Some(audio) = state.active_audio else {
         return;
     };
+    if let AudioTransport::Interrupted(position) = audio.transport {
+        if !media_vm
+            .get()
+            .call_audio()
+            .collectAsStateWithLifecycle()
+            .get()
+        {
+            let elapsed = crate::widgets::format_duration(position.as_secs() as u32);
+            Row(
+                audio_bar_modifier(&audio, media_vm, palette),
+                RowSpec::new().vertical_alignment(VerticalAlignment::CenterVertically),
+                move || {
+                    let source = audio.stream.clone();
+                    PillButton(
+                        format!("Resume at {elapsed}"),
+                        palette.accent_soft,
+                        palette.accent_text,
+                        Modifier::empty()
+                            .weight(1.0)
+                            .test_tag("resume-interrupted-audio")
+                            .content_description(format!("Resume {} at {elapsed}", audio.title)),
+                        move || media_vm.get().on_resume_audio(&source),
+                    );
+                    AudioBarActions(media_vm, palette);
+                },
+            );
+        }
+        return;
+    }
     let embedded_artwork = rememberKeyed(audio.stream.clone(), |_| {
         mutableStateOf(None::<MediaArtwork>)
     });
@@ -223,6 +252,17 @@ fn GlobalAudioBarContent(
         MediaPlayback::Once,
         audio.start_position,
     );
+    let observed = player.clone();
+    let source = audio.stream.clone();
+    DisposableEffect((player.id(), source.clone()), move |scope| {
+        scope.on_dispose(move || {
+            if observed.playback_state() != PlayerState::Ended {
+                media_vm
+                    .get()
+                    .on_audio_interrupted(&source, observed.current_position());
+            }
+        })
+    });
     let play_pause = rememberPlayPauseButtonState(&player);
     let playback_state = rememberPlayerState(&player).value();
     // Re-publish embedded artwork once the player opens so PlayMedia's initial fallback
@@ -349,9 +389,14 @@ fn AudioBarActions(media_vm: Handle<MediaPlayerViewModel>, palette: CrangramPale
             .content_description("Open audio queue"),
         move || media_vm.get().on_audio_queue_panel(true),
     );
-    VectorIconButton(IconKind::Close, spec, move || {
-        media_vm.get().on_close_audio();
-    });
+    VectorIconButtonWithModifier(
+        IconKind::Close,
+        spec,
+        Modifier::empty()
+            .content_description("Close audio player")
+            .test_tag("close-audio-player"),
+        move || media_vm.get().on_close_audio(),
+    );
 }
 
 pub(crate) fn seconds(whole: i32) -> Option<Duration> {

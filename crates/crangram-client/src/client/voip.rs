@@ -345,8 +345,7 @@ pub(crate) struct CallUiState {
 }
 
 fn take_call_audio(c: &mut TelegramClient) {
-    super::voice_recorder::handle_pause(c);
-    c.voice_player.stop(&mut c.audio);
+    super::messaging::interrupt_for_call(c);
     if c.group_call.broadcast.is_some() {
         super::broadcast::cancel(c);
         c.mark_dirty_slices(DirtySlices::CALL);
@@ -941,6 +940,8 @@ fn begin_outgoing_call(
     let Ok((session, action)) = res else {
         return;
     };
+    // A network request can outlive the initial tap. Take audio again on the actual transition.
+    super::messaging::interrupt_for_call(c);
     let call_ui_id = alloc_call_ui_id(c, None);
     let call_handle = resolve_call_handle(c, user_id, &peer_name);
     let descriptor = build_call_ui_descriptor(call_ui_id, &peer_name, &call_handle, media);
@@ -1026,6 +1027,7 @@ fn begin_incoming_call(c: &mut TelegramClient, req: types::PhoneCallRequested, p
         || format!("User {}", req.admin_id),
         UserRecord::display_name,
     );
+    super::messaging::interrupt_for_call(c);
     super::notifications::incoming_call(c, req.id, &peer_name);
     let call_ui_id = alloc_call_ui_id(c, Some(req.id));
     let call_handle = resolve_call_handle(c, req.admin_id, &peer_name);
@@ -1368,7 +1370,7 @@ fn dispatch_call_action(c: &mut TelegramClient, action: CallAction) {
 }
 
 fn start_call_media(c: &mut TelegramClient, webrtc_servers: Vec<WebRtcIceServer>) {
-    c.voice_player.stop(&mut c.audio);
+    super::messaging::interrupt_for_call(c);
     let mut initial_signaling: Option<(i64, i64, Vec<Vec<u8>>)> = None;
     let mut camera_banner: Option<String> = None;
     {
@@ -1488,6 +1490,14 @@ fn bind_call_udp(
     Some(udp)
 }
 
+// The ended banner can outlive the call. Its dismissal must not stop a new recording.
+fn release_call_audio(c: &mut TelegramClient) {
+    if c.call_ended_at_ms.is_none() && c.active_call.is_some() {
+        c.audio.stop_capture();
+        c.audio.stop_playback();
+    }
+}
+
 fn end_call_with_reason(
     c: &mut TelegramClient,
     reason: CallEndReason,
@@ -1495,8 +1505,7 @@ fn end_call_with_reason(
     banner: Option<String>,
 ) {
     c.posted_alerts.end_call();
-    c.audio.stop_capture();
-    c.audio.stop_playback();
+    release_call_audio(c);
     if let Some(ref mut call) = c.active_call {
         if call.call_ui_reported {
             let _ = report_call_ended(call.call_ui_id, ui_reason);
@@ -1525,8 +1534,7 @@ fn end_call_with_reason(
 
 fn clear_call(c: &mut TelegramClient) {
     c.posted_alerts.end_call();
-    c.audio.stop_capture();
-    c.audio.stop_playback();
+    release_call_audio(c);
     if let Some(ref mut call) = c.active_call {
         if call.call_ui_reported {
             let _ = report_call_ended(call.call_ui_id, CallUiEndReason::LocalEnded);

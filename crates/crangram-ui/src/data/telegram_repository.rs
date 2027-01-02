@@ -414,6 +414,7 @@ struct TelegramRepositoryInner {
     device_locations: MutableStateFlow<crangram_client::client::DeviceLocations>,
     reactions: MutableStateFlow<ReactionsSlice>,
     call: MutableStateFlow<Option<VoipCallView>>,
+    call_audio: MutableStateFlow<bool>,
     call_history: MutableStateFlow<crangram_client::CallHistoryState>,
     group_call: MutableStateFlow<crangram_client::GroupCallState>,
     recording: MutableStateFlow<RecordingSlice>,
@@ -507,6 +508,7 @@ impl TelegramRepository {
         let messages = messages_slice_from(client.snapshot_ref(), Some(&client));
         let reactions = reactions_slice_from(client.snapshot_ref());
         let call = client.snapshot_ref().active_call.clone();
+        let call_audio = client.snapshot_ref().call_owns_audio();
         let recording = recording_slice_from(client.snapshot_ref());
         let banner = client.snapshot_ref().status_banner.clone();
         let deep_link_preview = client.snapshot_ref().deep_link_preview.clone();
@@ -586,6 +588,7 @@ impl TelegramRepository {
                 device_locations: MutableStateFlow::new(device_locations),
                 reactions: MutableStateFlow::new(reactions),
                 call: MutableStateFlow::new(call),
+                call_audio: MutableStateFlow::new(call_audio),
                 call_history: MutableStateFlow::new(crangram_client::CallHistoryState::default()),
                 group_call: MutableStateFlow::new(crangram_client::GroupCallState::default()),
                 recording: MutableStateFlow::new(recording),
@@ -698,6 +701,7 @@ impl TelegramRepository {
                 device_locations: MutableStateFlow::new(Default::default()),
                 reactions: MutableStateFlow::new(reactions_slice_from(&initial)),
                 call: MutableStateFlow::new(initial.active_call.clone()),
+                call_audio: MutableStateFlow::new(initial.call_owns_audio()),
                 call_history: MutableStateFlow::new(initial.call_history.clone()),
                 group_call: MutableStateFlow::new(initial.group_call.clone()),
                 recording: MutableStateFlow::new(recording_slice_from(&initial)),
@@ -926,6 +930,10 @@ impl TelegramRepository {
             if current != next {
                 self.inner.visit.set(next);
             }
+        }
+        // A completed download in this same update must see the incoming call first.
+        if dirty.intersects(DirtySlices::CALL) {
+            self.inner.call_audio.set(snap.call_owns_audio());
         }
         if dirty.intersects(DirtySlices::AUTH.union(DirtySlices::MESSAGES))
             && let Some(client) = client
@@ -1450,6 +1458,10 @@ impl TelegramRepository {
 
     pub(crate) fn reactions(&self) -> StateFlow<ReactionsSlice> {
         self.inner.reactions.as_state_flow()
+    }
+
+    pub(crate) fn call_audio(&self) -> StateFlow<bool> {
+        self.inner.call_audio.as_state_flow()
     }
 
     pub(crate) fn call(&self) -> StateFlow<Option<VoipCallView>> {

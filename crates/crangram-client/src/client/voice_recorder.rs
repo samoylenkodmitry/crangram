@@ -187,7 +187,9 @@ pub(crate) fn clear_state(c: &mut TelegramClient) {
     if c.voice_player.is_preview() {
         c.voice_player.stop(&mut c.audio);
     }
-    c.audio.stop_capture();
+    if c.voice_recorder.phase == VoiceRecordingPhase::Recording {
+        c.audio.stop_capture();
+    }
     c.recording_voice = false;
     c.recording_pcm.clear();
     c.voice_recorder.reset();
@@ -201,7 +203,7 @@ pub(crate) fn handle_start(c: &mut TelegramClient) {
     {
         return;
     }
-    if c.active_call.is_some() && c.call_ended_at_ms.is_none() {
+    if super::messaging::call_owns_audio(c) {
         c.status_banner = Some("Cannot record a voice note during a call".to_owned());
         c.mark_dirty();
         return;
@@ -271,7 +273,7 @@ pub(crate) fn handle_resume(c: &mut TelegramClient) {
     {
         return;
     }
-    if c.active_call.is_some() && c.call_ended_at_ms.is_none() {
+    if super::messaging::call_owns_audio(c) {
         c.status_banner = Some("Cannot resume a voice note during a call".to_owned());
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
@@ -299,7 +301,7 @@ pub(crate) fn handle_resume(c: &mut TelegramClient) {
 }
 
 pub(crate) fn handle_toggle_preview(c: &mut TelegramClient) {
-    if super::ephemeral_media::owns_playback(c) {
+    if super::messaging::call_owns_audio(c) || super::ephemeral_media::owns_playback(c) {
         return;
     }
     if c.voice_recorder.phase == VoiceRecordingPhase::PreviewPlaying {
@@ -409,12 +411,12 @@ pub(crate) fn take_recorded_pcm(c: &mut TelegramClient) -> Option<Vec<f32>> {
     }
     if c.voice_recorder.phase == VoiceRecordingPhase::Recording {
         c.audio.drain_capture(&mut c.recording_pcm);
+        c.audio.stop_capture();
     }
     if c.voice_player.is_preview() {
         c.voice_player.stop(&mut c.audio);
     }
     let (trim_start, trim_end) = (c.voice_recorder.trim_start, c.voice_recorder.trim_end);
-    c.audio.stop_capture();
     c.recording_voice = false;
     c.voice_recorder.reset();
     let mut pcm = core::mem::take(&mut c.recording_pcm);
