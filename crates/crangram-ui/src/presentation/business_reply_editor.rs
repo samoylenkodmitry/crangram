@@ -18,16 +18,15 @@ pub(crate) enum Timing {
     Greeting(i32),
     Always,
     OutsideHours,
-    Custom {
-        start: Option<i32>,
-        end: Option<i32>,
-    },
+    Custom,
 }
 
 #[derive(Clone, PartialEq, Eq)]
 pub(crate) struct ReplyForm {
     pub(crate) shortcut: Option<ShortcutId>,
     pub(crate) timing: Timing,
+    pub(crate) custom_start: Option<i32>,
+    pub(crate) custom_end: Option<i32>,
     pub(crate) offline_only: bool,
     pub(crate) audience: BusinessAudience,
 }
@@ -44,6 +43,8 @@ impl ReplyForm {
                 offline_only: true,
             }
         };
+        let mut custom_start = None;
+        let mut custom_end = None;
         let (timing, offline_only) = match previous.map_or(default, |r| r.timing) {
             ReplyTiming::Greeting { inactive_days } => (Timing::Greeting(inactive_days), false),
             ReplyTiming::Away {
@@ -53,16 +54,19 @@ impl ReplyForm {
                 match schedule {
                     AwaySchedule::Always => Timing::Always,
                     AwaySchedule::OutsideWorkHours => Timing::OutsideHours,
-                    AwaySchedule::Custom { start, end } => Timing::Custom {
-                        start: Some(start),
-                        end: Some(end),
-                    },
+                    AwaySchedule::Custom { start, end } => {
+                        custom_start = Some(start);
+                        custom_end = Some(end);
+                        Timing::Custom
+                    }
                 },
                 offline_only,
             ),
         };
         Self {
             shortcut: previous.map(|r| r.shortcut),
+            custom_start,
+            custom_end,
             timing,
             offline_only,
             audience: previous.map_or_default(|r| r.audience.clone()),
@@ -80,11 +84,14 @@ impl ReplyForm {
                 schedule: match when {
                     Timing::Always => AwaySchedule::Always,
                     Timing::OutsideHours => AwaySchedule::OutsideWorkHours,
-                    Timing::Custom {
-                        start: Some(start),
-                        end: Some(end),
-                    } if end > start => AwaySchedule::Custom { start, end },
-                    _ => return None,
+                    Timing::Custom => {
+                        let (start, end) = (self.custom_start?, self.custom_end?);
+                        if end <= start {
+                            return None;
+                        }
+                        AwaySchedule::Custom { start, end }
+                    }
+                    Timing::Greeting(_) => return None,
                 },
             },
         };
@@ -99,6 +106,7 @@ impl ReplyForm {
 pub(crate) struct BusinessReplyEditor {
     _scope: MainScope,
     telegram: TelegramRepository,
+    owner: Option<crangram_client::AccountKey>,
     previous: Option<BusinessReply>,
     form: MutableStateFlow<ReplyForm>,
 }
@@ -113,6 +121,7 @@ impl BusinessReplyEditor {
         let form = MutableStateFlow::new(ReplyForm::initial(kind, previous.as_ref()));
         Self {
             _scope: scope,
+            owner: telegram.accounts().value().active_account,
             telegram,
             previous,
             form,
@@ -130,7 +139,8 @@ impl BusinessReplyEditor {
     }
 
     pub(crate) fn on_save(&self) {
-        if let Some(rule) = self.form.value().rule()
+        if self.telegram.accounts().value().active_account == self.owner
+            && let Some(rule) = self.form.value().rule()
             && Some(&rule) != self.previous.as_ref()
         {
             self.telegram.dispatch(ClientCommand::UpdateBusinessReply(
@@ -143,7 +153,9 @@ impl BusinessReplyEditor {
     }
 
     pub(crate) fn on_disable(&self) {
-        if let Some(rule) = &self.previous {
+        if self.telegram.accounts().value().active_account == self.owner
+            && let Some(rule) = &self.previous
+        {
             self.telegram.dispatch(ClientCommand::UpdateBusinessReply(
                 BusinessReplyChange::Disable(rule.clone()),
             ));

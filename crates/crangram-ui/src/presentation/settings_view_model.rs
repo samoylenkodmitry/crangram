@@ -417,6 +417,10 @@ impl SettingsViewModel {
             .dispatch(ClientCommand::SetDefaultReaction(reaction));
     }
 
+    pub(crate) fn accounts(&self) -> StateFlow<crangram_client::AccountsState> {
+        self.telegram.accounts()
+    }
+
     pub(crate) fn account_details(&self) -> StateFlow<crangram_client::SelfExtendedProfileState> {
         self.telegram.self_extended_profile()
     }

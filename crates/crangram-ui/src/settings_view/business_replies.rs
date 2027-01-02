@@ -33,34 +33,40 @@ pub(super) fn BusinessRepliesPage(vm: Handle<SettingsViewModel>, p: CrangramPale
         );
         let details = vm.get().account_details().collectAsStateWithLifecycle();
         let selected = kind.get();
-        let previous = details.read(|s| {
-            if selected == ReplyKind::Greeting {
-                s.greeting.clone()
-            } else {
-                s.away.clone()
-            }
-        });
-        key((selected, previous.clone()), move || {
-            let initial = previous.clone();
-            ViewModelStoreOwner(move || {
-                let prior = initial.clone();
-                let editor = viewModel("automatic-editor", move |scope| {
-                    vm.get().business_reply_editor(scope, selected, prior)
-                });
-                let scroll = remember(|| ScrollState::new(0.)).with(|s| *s);
-                Column(
-                    Modifier::empty()
-                        .fill_max_width()
-                        .weight(1.)
-                        .vertical_scroll(scroll, false)
-                        .test_tag("automatic-list"),
-                    ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(10.)),
-                    move || {
-                        Contents(vm, editor, p);
-                    },
-                );
+        let owner = vm
+            .get()
+            .accounts()
+            .collectAsStateWithLifecycle()
+            .read(|s| s.active_account);
+        // Each tab keeps its draft and scroll position until its saved rule changes.
+        for tab in [ReplyKind::Greeting, ReplyKind::Away] {
+            let previous = details.read(|s| match tab {
+                ReplyKind::Greeting => s.greeting.clone(),
+                ReplyKind::Away => s.away.clone(),
             });
-        });
+            key((owner, tab, previous.clone()), move || {
+                let initial = previous.clone();
+                ViewModelStoreOwner(move || {
+                    let prior = initial.clone();
+                    let editor = viewModel("automatic-editor", move |scope| {
+                        vm.get().business_reply_editor(scope, tab, prior)
+                    });
+                    let scroll = remember(|| ScrollState::new(0.)).with(|s| *s);
+                    if tab == selected {
+                        Column(
+                            Modifier::empty()
+                                .fill_max_width()
+                                .weight(1.)
+                                .vertical_scroll(scroll, false)
+                                .test_tag("automatic-list"),
+                            ColumnSpec::new()
+                                .vertical_arrangement(LinearArrangement::SpacedBy(10.)),
+                            move || Contents(vm, editor, p),
+                        );
+                    }
+                });
+            });
+        }
     });
 }
 
@@ -252,7 +258,8 @@ fn TimingFields(editor: Handle<Editor>, hours: bool, p: CrangramPalette) {
     } else {
         Hint("Outside hours requires opening hours on your profile.", p);
     }
-    if let Timing::Custom { start, end } = form.timing {
+    if form.timing == Timing::Custom {
+        let (start, end) = (form.custom_start, form.custom_end);
         for (is_start, initial, title, tag) in [
             (true, start, "Start", "automatic-start"),
             (false, end, "End", "automatic-end"),
@@ -276,15 +283,11 @@ fn TimingFields(editor: Handle<Editor>, hours: bool, p: CrangramPalette) {
                         move || picker.set(false),
                         move |value| {
                             editor.get().edit(|f| {
-                                f.timing = if is_start {
-                                    Timing::Custom {
-                                        start: Some(value),
-                                        end,
-                                    }
-                                } else {
-                                    Timing::Custom {
-                                        start,
-                                        end: Some(value),
+                                if f.timing == Timing::Custom {
+                                    if is_start {
+                                        f.custom_start = Some(value);
+                                    } else {
+                                        f.custom_end = Some(value);
                                     }
                                 }
                             });
@@ -303,14 +306,7 @@ fn TimingFields(editor: Handle<Editor>, hours: bool, p: CrangramPalette) {
             "automatic-custom",
             false,
             p,
-            move || {
-                editor.get().edit(|f| {
-                    f.timing = Timing::Custom {
-                        start: None,
-                        end: None,
-                    }
-                });
-            },
+            move || editor.get().edit(|f| f.timing = Timing::Custom),
         );
     }
 }
