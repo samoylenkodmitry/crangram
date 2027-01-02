@@ -1509,6 +1509,26 @@ impl TelegramRepository {
         self.inner.downloads.as_state_flow()
     }
 
+    pub(crate) fn rtmp_value(
+        &self,
+        target: crangram_client::RtmpTarget,
+        field: crangram_client::RtmpField,
+    ) -> Option<String> {
+        if self
+            .origin
+            .is_some_and(|visit| visit != self.inner.visit.value())
+        {
+            return None;
+        }
+        self.inner
+            .client
+            .try_borrow()
+            .ok()?
+            .as_ref()?
+            .rtmp_value(target, field)
+            .map(str::to_owned)
+    }
+
     pub(crate) fn can_export(&self, export: &MediaExport) -> bool {
         self.inner
             .client

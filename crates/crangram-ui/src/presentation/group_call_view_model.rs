@@ -314,13 +314,29 @@ impl GroupCallViewModel {
             .dispatch(ClientCommand::ModerateLiveComment(review));
     }
 
-    pub(crate) fn on_load_rtmp_url(&self, action: RtmpUrlAction) {
-        self.telegram
-            .dispatch(ClientCommand::LoadGroupCallRtmpUrl(action));
+    pub(crate) fn rtmp_value(
+        &self,
+        target: crangram_client::RtmpTarget,
+        field: crangram_client::RtmpField,
+    ) -> Option<String> {
+        self.telegram.rtmp_value(target, field)
     }
 
-    pub(crate) fn on_set_rtmp_key_visibility(&self, visibility: RtmpKeyVisibility) {
+    pub(crate) fn on_load_rtmp_url(
+        &self,
+        target: crangram_client::RtmpTarget,
+        action: RtmpUrlAction,
+    ) {
         self.telegram
-            .dispatch(ClientCommand::SetGroupCallRtmpKeyVisibility(visibility));
+            .dispatch(ClientCommand::LoadGroupCallRtmpUrl { target, action });
+    }
+
+    pub(crate) fn on_set_rtmp_key_visibility(
+        &self,
+        target: crangram_client::RtmpTarget,
+        visibility: RtmpKeyVisibility,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SetGroupCallRtmpKeyVisibility { target, visibility });
     }
 }
