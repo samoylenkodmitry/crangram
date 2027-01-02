@@ -64,6 +64,20 @@ fn story_tray_and_incoming_viewer_dispatch_open_react_reply_mute_and_report() {
     let mut robot = render(tray_snap, move |cmd| tray_sink.borrow_mut().push(cmd));
 
     robot.find_by_tag("story-tray-bar").assert_exists();
+    assert_eq!(
+        tray_cmds
+            .borrow()
+            .iter()
+            .filter(|cmd| matches!(
+                cmd,
+                ClientCommand::LoadStoriesTray {
+                    hidden: false,
+                    next_page: false
+                }
+            ))
+            .count(),
+        1,
+    );
     assert!(
         robot
             .find_by_tag(&format!("story-tray-peer-{}", alice.stable_key()))
@@ -312,4 +326,47 @@ fn own_story_composer_edit_highlights_collection_and_viewers_dispatch_commands()
             kind: StoryCollectionKind::Highlights
         }
     )));
+}
+
+#[test]
+fn a_live_ring_opens_the_stream_card_without_joining_the_call() {
+    let peer = ChatId::Channel(710);
+    let mut stream = sample_story(peer, 12, "Discussion", false, false);
+    stream.media_kind = StoryMediaKind::Live(crangram_client::GroupCallRef {
+        id: 950,
+        access_hash: 951,
+    });
+    stream.expire_date = i32::MAX;
+    let mut snap = conversation();
+    snap.active_chat = None;
+    snap.stories.peers = vec![PeerStoriesTrayItem {
+        peer,
+        title: "Workspace".into(),
+        username: None,
+        avatar_color: 2,
+        max_read_id: 10,
+        muted: false,
+        is_self: false,
+        stories: vec![sample_story(peer, 11, "Unread", false, false), stream],
+    }];
+    let commands = Rc::new(RefCell::new(Vec::new()));
+    let observed = Rc::clone(&commands);
+    let mut robot = render(snap, move |cmd| observed.borrow_mut().push(cmd));
+    robot
+        .find_by_tag(&format!("story-live-{}", peer.stable_key()))
+        .assert_exists();
+    assert!(
+        robot
+            .find_by_tag(&format!("story-tray-peer-{}", peer.stable_key()))
+            .click()
+    );
+    robot.wait_for_motion();
+    assert!(commands.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::OpenStoryViewer { peer: target, story_id: Some(12) } if *target == peer)));
+    assert!(
+        !commands
+            .borrow()
+            .iter()
+            .any(|cmd| matches!(cmd, ClientCommand::OpenStoryBroadcast(_)))
+    );
 }

@@ -83,7 +83,7 @@ pub(super) fn can_join(c: &TelegramClient, mode: GroupCallJoinMode, invite: Opti
         && unexpired(story)
 }
 
-pub(super) fn end(c: &mut TelegramClient) {
+pub(in crate::client) fn end(c: &mut TelegramClient) {
     c.group_call_seq = c.group_call_seq.wrapping_add(1);
     broadcast::cancel(c);
     super::clear_room(c);

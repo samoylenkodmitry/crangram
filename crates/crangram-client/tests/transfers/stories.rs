@@ -586,3 +586,99 @@ fn stories_publish_edit_pin_archive_highlights_viewers_pagination_and_delete() {
             && c.snapshot_ref().stories.viewer.is_none()
     }));
 }
+
+#[test]
+fn tray_refresh_preserves_the_selected_broadcast_and_drops_an_ended_call() {
+    let peer = ChatId::User(401);
+    let owner = || enums::Peer::User(types::PeerUser { user_id: 401 });
+    let now = cranpose_services::unix_time_secs() as i32;
+    let stream = |id, date| {
+        let media = types::MessageMediaVideoStream {
+            rtmp_stream: true,
+            call: enums::InputGroupCall::InputGroupCall(types::InputGroupCall {
+                id: 950,
+                access_hash: 951,
+            }),
+        }
+        .into();
+        let mut story = broadcast_story(id, date, media);
+        if let enums::StoryItem::StoryItem(row) = &mut story {
+            row.out = false;
+        }
+        story
+    };
+    let mut page = 0;
+    let mut app = SignedIn::new(move |data| {
+        if GetAllStories::from_bytes(data).is_err() {
+            return Reply::Silence;
+        }
+        page += 1;
+        let mut stories = vec![stream(21, now), stream(22, now - DEFAULT_STORY_PERIOD_SECS)];
+        if page > 1 {
+            stories.insert(0, sample_story(20, "Before the stream", false, false));
+        }
+        let result = enums::stories::AllStories::AllStories(Box::new(types::stories::AllStories {
+            has_more: false,
+            count: 1,
+            state: format!("page-{page}"),
+            peer_stories: vec![types::PeerStories {
+                peer: owner(),
+                max_read_id: Some(19),
+                stories,
+            }],
+            chats: vec![],
+            users: vec![sample_user(401, "Alice", false)],
+            stealth_mode: default_stealth(),
+        }))
+        .to_bytes();
+        if page == 3 {
+            let ended = types::UpdateShort {
+                update: types::UpdateGroupCall {
+                    live_story: true,
+                    peer: Some(owner()),
+                    call: enums::GroupCall::Discarded(types::GroupCallDiscarded {
+                        id: 950,
+                        access_hash: 951,
+                        duration: 90,
+                    }),
+                }
+                .into(),
+                date: now,
+            }
+            .to_bytes();
+            return Reply::UpdateAndResult(ended, result);
+        }
+        Reply::Result(result)
+    });
+    let load = || ClientCommand::LoadStoriesTray {
+        hidden: false,
+        next_page: false,
+    };
+    app.client.dispatch(load());
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().stories.tray_state_token.as_deref() == Some("page-1"))
+    );
+    let row = &app.client.snapshot_ref().stories.peers[0];
+    let broadcast = row.live_story().expect("incoming stream");
+    assert_eq!(broadcast.target.id, 21);
+    app.client.dispatch(ClientCommand::OpenStoryViewer {
+        peer,
+        story_id: Some(broadcast.target.id),
+    });
+    app.client.dispatch(load());
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().stories.tray_state_token.as_deref() == Some("page-2"))
+    );
+    let state = &app.client.snapshot_ref().stories;
+    assert_eq!(state.viewer.as_ref().expect("stream").story_index, 1);
+    assert!(!app.client.snapshot_ref().group_call.open);
+    app.client.dispatch(load());
+    assert!(
+        app.tick_until(|c| c.snapshot_ref().stories.tray_state_token.as_deref() == Some("page-3"))
+    );
+    let state = &app.client.snapshot_ref().stories;
+    assert!(state.viewer.is_none());
+    assert!(state.peers[0].live_story().is_none());
+    assert_eq!(state.peers[0].stories.len(), 1);
+    assert_eq!(state.peers[0].stories[0].id, 20);
+}

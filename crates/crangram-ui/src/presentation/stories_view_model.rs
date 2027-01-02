@@ -25,6 +25,51 @@ impl StoriesViewModel {
         self.telegram.stories()
     }
 
+    pub(crate) fn connection(&self) -> StateFlow<crangram_client::ConnectionStatus> {
+        self.telegram.connection()
+    }
+
+    pub(crate) fn on_open_tray(&self) {
+        let state = self.state().value();
+        if state.tray_state_token.is_none() && state.tray_error.is_none() {
+            self.on_refresh_tray();
+        }
+    }
+
+    pub(crate) fn on_retry_tray(&self) {
+        let state = self.state().value();
+        if state.tray_error.is_some() {
+            if state.has_more_tray && state.tray_state_token.is_some() {
+                self.on_next_tray_page();
+            } else {
+                self.on_refresh_tray();
+            }
+        }
+    }
+
+    fn on_refresh_tray(&self) {
+        if self.connection().value().can_submit_message() && !self.state().value().tray_loading {
+            self.telegram.dispatch(ClientCommand::LoadStoriesTray {
+                hidden: false,
+                next_page: false,
+            });
+        }
+    }
+
+    pub(crate) fn on_next_tray_page(&self) {
+        let state = self.state().value();
+        if self.connection().value().can_submit_message()
+            && !state.tray_loading
+            && state.has_more_tray
+            && state.tray_state_token.is_some()
+        {
+            self.telegram.dispatch(ClientCommand::LoadStoriesTray {
+                hidden: false,
+                next_page: true,
+            });
+        }
+    }
+
     pub(crate) fn reactions(&self) -> StateFlow<crate::data::ReactionsSlice> {
         self.telegram.reactions()
     }

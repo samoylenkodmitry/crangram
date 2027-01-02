@@ -64,6 +64,8 @@ pub(in crate::client) fn update(c: &mut TelegramClient, update: &types::UpdateSt
 
 pub(in crate::client) fn merge(c: &mut TelegramClient, entry: StoryEntry) {
     let peer = entry.peer;
+    c.stories.changed(peer, entry.id);
+    c.stories.track(&entry);
     let title = sync::display_name_for_peer(c, peer);
     let username = resolve_peer_username(c, peer);
     let state = &mut c.stories.state;
@@ -145,7 +147,7 @@ pub(in crate::client) fn restrict(c: &mut TelegramClient, peer: ChatId) {
     dismiss(c, peer, |_| true);
 }
 
-pub(in crate::client) fn remove(c: &mut TelegramClient, peer: ChatId, id: i32) {
+pub(super) fn remove_from_tray(c: &mut TelegramClient, peer: ChatId, id: i32) {
     let state = &mut c.stories.state;
     if let Some(row) = state.peers.iter_mut().find(|p| p.peer == peer)
         && let Some(index) = row.stories.iter().position(|s| s.id == id)
@@ -160,6 +162,12 @@ pub(in crate::client) fn remove(c: &mut TelegramClient, peer: ChatId, id: i32) {
         }
     }
     state.peers.retain(|p| !p.stories.is_empty());
+}
+
+pub(in crate::client) fn remove(c: &mut TelegramClient, peer: ChatId, id: i32) {
+    c.stories.changed(peer, id);
+    remove_from_tray(c, peer, id);
+    let state = &mut c.stories.state;
     state
         .archive_stories
         .retain(|s| s.peer != peer || s.id != id);

@@ -41,22 +41,30 @@ use crate::{
 
 #[composable]
 pub(crate) fn StoryTrayBar(services: Handle<AppServices>, palette: CrangramPalette) {
-    let state = services
-        .get()
-        .telegram
-        .stories()
-        .collectAsStateWithLifecycle()
-        .get();
-    if state.peers.is_empty() && !state.tray_loading {
-        return;
-    }
     ViewModelStoreOwner(move || {
         let vm = viewModel("stories-tray", move |scope| {
             StoriesViewModel::new(scope, services.get().telegram.clone())
         });
         let st = vm.get().state().collectAsStateWithLifecycle().get();
+        let ready = vm
+            .get()
+            .connection()
+            .collectAsStateWithLifecycle()
+            .get()
+            .can_submit_message();
+        let initial = st.tray_state_token.is_none() && st.tray_error.is_none();
+        cranpose::LaunchedEffect((ready, initial), async move |_| {
+            if ready && initial {
+                vm.get().on_open_tray();
+            }
+        });
+        if st.peers.is_empty() && initial {
+            return;
+        }
+        let retry = st.tray_error.is_some();
+        let loading = st.tray_loading;
         let list_state = rememberLazyListState();
-        let peers: Arc<[PeerStoriesTrayItem]> = Arc::from(st.peers.as_slice());
+        let actions = remember(|| ScrollState::new(0.0)).with(|s| *s);
 
         Column(
             Modifier::empty()
@@ -66,11 +74,23 @@ pub(crate) fn StoryTrayBar(services: Handle<AppServices>, palette: CrangramPalet
             ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(6.0)),
             move || {
                 Row(
-                    Modifier::empty().fill_max_width(),
+                    Modifier::empty()
+                        .fill_max_width()
+                        .horizontal_scroll(actions, false),
                     RowSpec::new()
-                        .horizontal_arrangement(LinearArrangement::SpaceBetween)
+                        .horizontal_arrangement(LinearArrangement::SpacedBy(8.0))
                         .vertical_alignment(VerticalAlignment::CenterVertically),
                     move || {
+                        if retry {
+                            PillButtonEnabled(
+                                "Retry stories".to_owned(),
+                                palette.surface,
+                                palette.accent_text,
+                                ready && !loading,
+                                Modifier::empty().test_tag("stories-retry"),
+                                move || vm.get().on_retry_tray(),
+                            );
+                        }
                         Text(
                             "Stories",
                             Modifier::empty(),
@@ -127,7 +147,10 @@ pub(crate) fn StoryTrayBar(services: Handle<AppServices>, palette: CrangramPalet
                     },
                 );
 
-                let items = Arc::clone(&peers);
+                if st.peers.is_empty() && !st.has_more_tray {
+                    return;
+                }
+                let items = Arc::clone(&st);
                 LazyRow(
                     Modifier::empty().fill_max_width().height(74.0),
                     list_state,
@@ -136,16 +159,31 @@ pub(crate) fn StoryTrayBar(services: Handle<AppServices>, palette: CrangramPalet
                         .content_padding(PaddingValues::new(2.0, 2.0, 2.0, 2.0)),
                     move |scope| {
                         let slice = Arc::clone(&items);
-                        let count = slice.len();
+                        let count = slice.peers.len();
                         let key_slice = Arc::clone(&slice);
                         scope.items(
                             LazyItems::new(count)
-                                .key(move |i| key_slice[i].peer.stable_key().cast_unsigned()),
+                                .key(move |i| key_slice.peers[i].peer.stable_key().cast_unsigned()),
                             move |idx| {
-                                let peer_item = slice[idx].clone();
-                                StoryTrayRing(peer_item, vm, palette);
+                                StoryTrayRing(&slice.peers[idx], vm, palette);
                             },
                         );
+                        if items.has_more_tray && !retry {
+                            scope.item(move || {
+                                PillButtonEnabled(
+                                    if loading {
+                                        "Loading…".to_owned()
+                                    } else {
+                                        "More stories".to_owned()
+                                    },
+                                    palette.surface,
+                                    palette.accent_text,
+                                    ready && !loading,
+                                    Modifier::empty().test_tag("stories-load-more"),
+                                    move || vm.get().on_next_tray_page(),
+                                );
+                            });
+                        }
                     },
                 );
             },
@@ -155,13 +193,25 @@ pub(crate) fn StoryTrayBar(services: Handle<AppServices>, palette: CrangramPalet
 
 #[composable]
 fn StoryTrayRing(
-    item: PeerStoriesTrayItem,
+    item: &PeerStoriesTrayItem,
     vm: Handle<StoriesViewModel>,
     palette: CrangramPalette,
 ) {
     let unread = item.has_unread();
+    let broadcast = item.live_story().map(|s| s.target.id);
+    let title = item.title.clone();
+    let color = item.avatar_color;
+    let label = if broadcast.is_some() {
+        format!("{title}, live story")
+    } else if unread {
+        format!("{title}, unread stories")
+    } else {
+        format!("{title}, stories")
+    };
     let ring_color = if item.muted {
         palette.text_muted
+    } else if broadcast.is_some() {
+        palette.danger_red
     } else if unread {
         palette.accent
     } else {
@@ -173,15 +223,16 @@ fn StoryTrayRing(
     Column(
         Modifier::empty()
             .width(62.0)
+            .content_description(label)
             .clickable(move |_: Point| {
-                vm.get().on_open_viewer(peer, None);
+                vm.get().on_open_viewer(peer, broadcast);
             })
             .test_tag(tag),
         ColumnSpec::new()
             .horizontal_alignment(HorizontalAlignment::CenterHorizontally)
             .vertical_arrangement(LinearArrangement::SpacedBy(4.0)),
         move || {
-            let title_av = item.title.clone();
+            let title_av = title.clone();
             Box(
                 Modifier::empty()
                     .rounded_corners(26.0)
@@ -196,7 +247,7 @@ fn StoryTrayRing(
                     Avatar(
                         title_av.clone(),
                         AvatarSpec {
-                            color_index: item.avatar_color,
+                            color_index: color,
                             size: 42.0,
                             online: false,
                             is_secret: false,
@@ -206,10 +257,22 @@ fn StoryTrayRing(
                         },
                         palette,
                     );
+                    if broadcast.is_some() {
+                        Text(
+                            "LIVE",
+                            Modifier::empty()
+                                .align(Alignment::BOTTOM_CENTER)
+                                .rounded_corners(7.0)
+                                .background(palette.danger_red)
+                                .padding_symmetric(5.0, 1.0)
+                                .test_tag(format!("story-live-{}", peer.stable_key())),
+                            text_style(10.0, FontWeight::BOLD, palette.text_on_accent),
+                        );
+                    }
                 },
             );
             TextWithOptions(
-                item.title.clone(),
+                title.clone(),
                 Modifier::empty().fill_max_width(),
                 text_style(11.0, FontWeight::MEDIUM, palette.text_primary),
                 single_line_options(),
