@@ -3540,8 +3540,13 @@ pub enum ClientCommand {
     LoadGroupCallRtmpUrl(crate::RtmpUrlAction),
     /// Toggles local masked vs revealed visibility of the RTMP stream key (`L885`).
     SetGroupCallRtmpKeyVisibility(crate::RtmpKeyVisibility),
-    /// Clears only completed cloud media unique to the selected chat.
-    ClearChatCache(ChatId),
+    /// Clears only completed cloud media unique to the reviewed account and chat.
+    ClearChatCache {
+        /// Account that owned the storage report at confirmation.
+        account: crate::AccountKey,
+        /// Conversation selected in that report.
+        chat: ChatId,
+    },
     /// Removes the selected local copies after rechecking ownership and active transfers.
     ClearCachedItems(Vec<crate::client::storage_usage::CachedItem>),
     /// Updates chat and discussion download indicators after a disk budget change.

@@ -44,7 +44,7 @@ pub(super) fn StorageDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
             }
             StorageState::Ready(browser) => {
                 browser::StorageReport(browser, vm, palette);
-                if !browser.selected.is_empty() {
+                if !browser.selected.is_empty() || browser.chat.is_some() {
                     return;
                 }
                 if let Some(files) = browser.report.files {
@@ -64,7 +64,7 @@ pub(super) fn StorageDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
             }
             StorageState::ConfirmClear { report, chat } => {
                 if let Some(row) = report.chats.iter().find(|row| row.chat == *chat) {
-                    ConfirmClearChat(row, vm, palette);
+                    ConfirmClearChat(row, Arc::clone(report), vm, palette);
                 }
                 return;
             }
@@ -82,8 +82,15 @@ pub(super) fn StorageDialog(vm: Handle<SettingsViewModel>, palette: CrangramPale
 }
 
 #[composable]
-fn ConfirmClearChat(row: &ChatStorage, vm: Handle<SettingsViewModel>, palette: CrangramPalette) {
+fn ConfirmClearChat(
+    row: &ChatStorage,
+    report: Arc<StorageUsage>,
+    vm: Handle<SettingsViewModel>,
+    palette: CrangramPalette,
+) {
     let chat = row.chat;
+    let available = report.chat_items(chat).next().is_some();
+    let bytes = size_label(row.bytes);
     let title = row.title.clone();
     Column(
         crate::glass::card(Modifier::empty().fill_max_width(), 22.0, palette)
@@ -98,18 +105,33 @@ fn ConfirmClearChat(row: &ChatStorage, vm: Handle<SettingsViewModel>, palette: C
                 single_line_options(),
             );
             Text(
-                "Remove downloaded media for this chat from this device? Files shared with other chats or accounts stay on this device. Pending transfers and unsent attachments stay too.",
+                format!(
+                    "This chat uses {bytes} on this device. Shared files, pending transfers and unsent attachments stay on the device."
+                ),
                 Modifier::empty(),
                 text_style(15.0, FontWeight::NORMAL, palette.text_secondary),
             );
+            if available {
+                let shown = Arc::clone(&report);
+                PillButton(
+                    "Choose files".into(),
+                    palette.accent_soft,
+                    palette.accent_text,
+                    Modifier::empty()
+                        .fill_max_width()
+                        .test_tag("chat-cache-browse"),
+                    move || vm.get().on_browse_chat(&shown, chat),
+                );
+            }
+            let shown = Arc::clone(&report);
             PillButton(
                 "Remove cached media".into(),
-                palette.accent,
-                palette.text_on_accent,
+                palette.danger_soft,
+                palette.danger_red,
                 Modifier::empty()
                     .fill_max_width()
                     .test_tag("chat-cache-remove"),
-                move || vm.get().on_confirm_clear_chat(chat),
+                move || vm.get().on_confirm_clear_chat(&shown, chat),
             );
             PillButton(
                 "Cancel".into(),
@@ -154,13 +176,15 @@ fn ChatList(
                 move |i| {
                     let row = &items.chats[i];
                     let chat = row.chat;
+                    let selectable = selectable && items.account.is_some();
                     let modifier = if !selectable || chat.is_secret() {
                         Modifier::empty()
                     } else {
+                        let shown = Arc::clone(&items);
                         Modifier::empty()
                             .test_tag(format!("storage-chat-{}", chat.stable_key()))
                             .clickable(move |_: cranpose::prelude::Point| {
-                                vm.get().on_request_clear_chat(chat);
+                                vm.get().on_request_clear_chat(&shown, chat);
                             })
                     };
                     StorageRow(

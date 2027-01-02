@@ -433,7 +433,16 @@ fn live_photo_uploads_companion_clip_and_decodes_received_live_media() {
     s.client.dispatch(ClientCommand::ClearPendingExport);
     s.client.tick();
 
-    s.client.dispatch(ClientCommand::ClearChatCache(CHAT));
+    let account = s
+        .client
+        .snapshot_ref()
+        .accounts
+        .active_account
+        .expect("signed in");
+    s.client.dispatch(ClientCommand::ClearChatCache {
+        account,
+        chat: CHAT,
+    });
     s.client.tick();
     assert!(!s.client.snapshot_ref().active_messages.iter().any(paired));
     s.client.dispatch(ClientCommand::DownloadDocument {

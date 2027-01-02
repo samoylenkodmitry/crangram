@@ -877,7 +877,11 @@ fn storage_clear_confirms_one_chat_and_remeasures_after_dispatch() {
         client::storage_usage::{ChatStorage, StorageUsage},
     };
     let chat = ChatId::Group(7);
+    let mut snap = account_settings();
+    let owner = crangram_client::AccountKey::new(crangram_mtproto::Environment::Production, 7);
+    snap.accounts.active_account = Some(owner);
     let usage = MutableStateFlow::new(Arc::new(StorageUsage {
+        account: Some(owner),
         chats: vec![ChatStorage {
             chat,
             title: "Study group".into(),
@@ -889,16 +893,23 @@ fn storage_clear_confirms_one_chat_and_remeasures_after_dispatch() {
     let sent = Rc::clone(&events);
     let updates = usage.clone();
     let commands = crangram_ui::PreviewCommands::new(move |cmd| match cmd {
-        ClientCommand::ClearChatCache(target) => {
+        ClientCommand::ClearChatCache {
+            account,
+            chat: target,
+        } => {
+            assert_eq!(account, owner);
             sent.borrow_mut().push(target);
-            updates.set(Arc::new(StorageUsage::default()));
+            updates.set(Arc::new(StorageUsage {
+                account: Some(owner),
+                ..StorageUsage::default()
+            }));
         }
         ClientCommand::ClearCache => panic!("global cache"),
         _ => {}
     })
     .with_storage_usage(usage.as_state_flow());
     let time = Rc::new(TestScheduler::new());
-    let mut robot = support::render_commands(account_settings(), commands, Some(Rc::clone(&time)));
+    let mut robot = support::render_commands(snap, commands, Some(Rc::clone(&time)));
     robot.set_viewport(320, 568);
     time.advance_until_idle();
     robot.wait_for_motion();
@@ -916,6 +927,7 @@ fn storage_clear_confirms_one_chat_and_remeasures_after_dispatch() {
     time.run_current();
     robot.wait_for_motion();
     robot.find_by_tag("chat-cache-confirmation").assert_exists();
+    assert!(!robot.find_by_tag("chat-cache-browse").exists());
     assert!(robot.find_by_tag("chat-cache-cancel").click());
     time.run_current();
     robot.wait_for_motion();
@@ -960,7 +972,7 @@ fn a_storage_confirmation_does_not_transfer_to_the_next_account() {
     let commands = crangram_ui::PreviewCommands::new(move |cmd| {
         assert!(!matches!(
             cmd,
-            ClientCommand::ClearChatCache(_) | ClientCommand::ClearCache
+            ClientCommand::ClearChatCache { .. } | ClientCommand::ClearCache
         ));
     })
     .with_storage_usage(usage.as_state_flow())
