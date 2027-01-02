@@ -632,6 +632,7 @@ fn stories_viewer_renders_overlays_repost_protection_and_live_story_controls() {
             stories: vec![eligible_story],
         }],
         viewer: Some(ActiveStoryViewer {
+            saved: None,
             peer: alice,
             story_index: 0,
             reply_sending: false,

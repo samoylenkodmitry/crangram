@@ -165,15 +165,18 @@ pub(super) fn settings_ready(c: &mut TelegramClient) {
                     .state
                     .viewer
                     .as_ref()
-                    .is_none_or(|v| v.peer != peer)
-                    && c.stories.state.peers.iter().any(|p| {
-                        p.peer == peer
-                            && !p.muted
-                            && p.max_read_id < id
-                            && p.stories.iter().any(|s| s.id == id)
-                    })
+                    .is_none_or(|v| v.peer != peer || v.saved.is_some())
+                    && let Some(entry) = c
+                        .stories
+                        .state
+                        .peers
+                        .iter()
+                        .find(|p| p.peer == peer && !p.muted && p.max_read_id < id)
+                        .and_then(|p| p.stories.iter().find(|s| s.id == id))
+                    && i64::from(entry.expire_date) > unix_time_secs() as i64
                 {
-                    story(c, peer, id);
+                    let expires = entry.expire_date;
+                    story(c, peer, id, expires);
                 }
             }
         }
@@ -247,7 +250,7 @@ pub(super) fn message(
     }
 }
 
-pub(super) fn story(c: &mut TelegramClient, peer: ChatId, id: i32) {
+pub(super) fn story(c: &mut TelegramClient, peer: ChatId, id: i32, expires: i32) {
     if waiting(c, Waiting::Story { peer, id }) {
         return;
     }
@@ -255,10 +258,17 @@ pub(super) fn story(c: &mut TelegramClient, peer: ChatId, id: i32) {
         return;
     };
     if let Some(link) = post(c, Target::Story { peer, id }, &title, "New story")
-        && let Some((previous, old)) = c.stories.alerts.insert(peer, (id, link.to_string()))
-        && previous != id
+        && let Some(old) = c.stories.alerts.insert(
+            peer,
+            super::stories::StoryAlert {
+                id,
+                expires,
+                key: link.to_string(),
+            },
+        )
+        && old.id != id
     {
-        default_notifier().cancel(&old);
+        default_notifier().cancel(&old.key);
     }
 }
 

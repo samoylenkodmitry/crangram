@@ -41,18 +41,24 @@ pub(crate) struct PendingStoryEdit {
     pub(crate) seq: u64,
 }
 
+pub(super) struct StoryAlert {
+    pub(super) id: i32,
+    pub(super) expires: i32,
+    pub(super) key: String,
+}
+
 #[derive(Default)]
 pub(crate) struct StoriesStore {
     pub(crate) state: StoriesState,
     pub(super) preview: Option<StoryEntry>,
-    pub(super) alerts: HashMap<ChatId, (i32, String)>,
+    pub(super) alerts: HashMap<ChatId, StoryAlert>,
     reaction_alerts: HashMap<(ChatId, i32), String>,
     pub(super) pending_reactions: HashMap<(ChatId, i32), types::UpdateNewStoryReaction>,
     latest: HashMap<ChatId, i32>,
     read_through: HashMap<ChatId, i32>,
     tray_changes: HashMap<ChatId, HashSet<i32>>,
     ended_calls: HashSet<(Option<ChatId>, i64)>,
-    next_broadcast: Option<u64>,
+    next_story_expiry: Option<u64>,
     pub(crate) tray_seq: u64,
     pub(crate) publish_seq: u64,
     pub(crate) collection_seq: u64,
@@ -70,8 +76,8 @@ impl StoriesStore {
 
     pub(super) fn withdraw_alerts(&mut self) {
         self.clear_reaction_alerts();
-        for (_, (_, key)) in self.alerts.drain() {
-            cranpose_services::default_notifier().cancel(&key);
+        for (_, alert) in self.alerts.drain() {
+            cranpose_services::default_notifier().cancel(&alert.key);
         }
     }
 
@@ -81,7 +87,7 @@ impl StoriesStore {
         self.latest.clear();
         self.tray_changes.clear();
         self.ended_calls.clear();
-        self.next_broadcast = None;
+        self.next_story_expiry = None;
         self.read_through.clear();
         self.preview = None;
         self.state = StoriesState::default();
@@ -227,12 +233,16 @@ pub(crate) fn on_all_stories(c: &mut TelegramClient, mode: TrayFetchMode, seq: u
                         super::story_extras::live::observe(c, peer, &item);
                     }
                     super::group_calls::listener::observe(c, peer, &item);
+                    if let enums::StoryItem::Deleted(row) = &item {
+                        live::remove(c, peer, row.id);
+                        continue;
+                    }
                     if let Some(entry) = decode_story_item(peer, &item, self_uid)
+                        && i64::from(entry.expire_date) > now
                         && !entry.broadcast().is_some_and(|s| {
-                            i64::from(s.expires) <= now
-                                || c.stories
-                                    .ended_calls
-                                    .contains(&(Some(peer), s.target.call.id))
+                            c.stories
+                                .ended_calls
+                                .contains(&(Some(peer), s.target.call.id))
                                 || c.stories.ended_calls.contains(&(None, s.target.call.id))
                         })
                     {
@@ -285,21 +295,37 @@ pub(crate) fn handle_open_viewer(c: &mut TelegramClient, peer: ChatId, story_id:
     if !c.app_lock.admits_content() || c.restricted_peers.contains_key(&peer) {
         return;
     }
+    let now = cranpose_services::unix_time_ms();
+    tray::expire(c, now);
+    let mut saved = None;
     if let Some(entry) = c
         .stories
         .preview
         .take_if(|entry| entry.peer == peer && Some(entry.id) == story_id)
     {
-        if !entry.pinned
-            && i64::from(entry.expire_date) <= cranpose_services::unix_time_secs() as i64
-        {
-            c.status_banner = Some("This story has expired.".into());
-            c.mark_dirty_slices(DirtySlices::BANNER);
-            return;
+        if tray::deadline(entry.expire_date) <= now {
+            if !entry.pinned || matches!(entry.media_kind, StoryMediaKind::Live(_)) {
+                return;
+            }
+            saved = Some(live::single(c, entry));
+        } else {
+            live::merge(c, entry);
         }
-        live::merge(c, entry);
+    } else if let (Some(kind), Some(id)) = (c.stories.state.collection_open, story_id) {
+        let items = match kind {
+            StoryCollectionKind::Archive => &c.stories.state.archive_stories,
+            StoryCollectionKind::Highlights => &c.stories.state.highlight_stories,
+        };
+        if let Some(entry) = items.iter().find(|s| {
+            s.peer == peer && s.id == id && !matches!(s.media_kind, StoryMediaKind::Live(_))
+        }) {
+            saved = Some(live::single(c, entry.clone()));
+        }
     }
-    let Some(peer_item) = c.stories.state.peers.iter().find(|p| p.peer == peer) else {
+    let Some(peer_item) = saved
+        .as_ref()
+        .or_else(|| c.stories.state.peers.iter().find(|p| p.peer == peer))
+    else {
         return;
     };
     if peer_item.stories.is_empty() {
@@ -318,14 +344,8 @@ pub(crate) fn handle_open_viewer(c: &mut TelegramClient, peer: ChatId, story_id:
             .unwrap_or_default()
     };
 
-    if peer_item.stories[idx]
-        .broadcast()
-        .is_some_and(|story| i64::from(story.expires) <= cranpose_services::unix_time_secs() as i64)
-    {
-        tray::expire(c, cranpose_services::unix_time_ms());
-        return;
-    }
     c.stories.state.viewer = Some(ActiveStoryViewer {
+        saved,
         peer,
         story_index: idx,
         reply_sending: false,
@@ -338,9 +358,14 @@ pub(crate) fn handle_open_viewer(c: &mut TelegramClient, peer: ChatId, story_id:
 }
 
 pub(crate) fn handle_step_viewer(c: &mut TelegramClient, direction: StoryStepDirection) {
-    let Some(viewer) = c.stories.state.viewer.clone() else {
+    tray::expire(c, cranpose_services::unix_time_ms());
+    let Some(viewer) = c.stories.state.viewer.as_ref() else {
         return;
     };
+    if viewer.saved.is_some() {
+        handle_close_viewer(c);
+        return;
+    }
     let Some(peer_idx) = c
         .stories
         .state
@@ -384,6 +409,7 @@ pub(crate) fn handle_step_viewer(c: &mut TelegramClient, direction: StoryStepDir
 
     if let Some((next_peer, next_idx)) = next_target {
         c.stories.state.viewer = Some(ActiveStoryViewer {
+            saved: None,
             peer: next_peer,
             story_index: next_idx,
             reply_sending: false,
@@ -404,7 +430,10 @@ pub(crate) fn handle_close_viewer(c: &mut TelegramClient) {
 }
 
 fn mark_active_story_viewed(c: &mut TelegramClient, peer: ChatId, story_index: usize) {
-    let Some(peer_item) = c.stories.state.peers.iter_mut().find(|p| p.peer == peer) else {
+    let Some(viewer) = c.stories.state.viewer.as_ref().filter(|v| v.peer == peer) else {
+        return;
+    };
+    let Some(peer_item) = viewer.source(&c.stories.state.peers) else {
         return;
     };
     let Some(story) = peer_item.stories.get(story_index) else {
@@ -412,7 +441,7 @@ fn mark_active_story_viewed(c: &mut TelegramClient, peer: ChatId, story_index: u
     };
     let story_id = story.id;
     let is_self = peer_item.is_self || story.outgoing;
-    let should_mark_read = story_id > peer_item.max_read_id;
+    let should_mark_read = viewer.saved.is_none() && story_id > peer_item.max_read_id;
     reactions::dismiss(c, peer, |id| id == story_id);
     if !is_self
         && c.available_reactions.is_empty()
@@ -1637,7 +1666,12 @@ fn update_story_in_all_lists(
     {
         f(s);
     }
-    for p in &mut c.stories.state.peers {
+    let state = &mut c.stories.state;
+    for p in state
+        .peers
+        .iter_mut()
+        .chain(state.viewer.as_mut().and_then(|v| v.saved.as_mut()))
+    {
         if p.peer == peer
             && let Some(s) = p.stories.iter_mut().find(|s| s.id == story_id)
         {

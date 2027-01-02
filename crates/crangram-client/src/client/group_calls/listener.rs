@@ -25,10 +25,9 @@ pub(in crate::client) fn open(c: &mut TelegramClient, story: StoryBroadcast) {
     let Some(viewer) = state.viewer.as_ref().filter(|v| v.peer == story.peer) else {
         return;
     };
-    let selected = state
-        .peers
-        .iter()
-        .find(|p| p.peer == viewer.peer && !p.is_self)
+    let selected = viewer
+        .source(&state.peers)
+        .filter(|p| !p.is_self)
         .and_then(|p| p.stories.get(viewer.story_index))
         .and_then(|s| s.broadcast());
     if selected != Some(story) || c.restricted_peers.contains_key(&story.peer) {

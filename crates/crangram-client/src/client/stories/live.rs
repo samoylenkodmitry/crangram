@@ -25,7 +25,8 @@ pub(in crate::client) fn update(c: &mut TelegramClient, update: &types::UpdateSt
         return;
     }
     if i64::from(story.expire_date) <= unix_time_secs() as i64 {
-        return remove(c, peer, story.id);
+        c.stories.changed(peer, story.id);
+        return expire_entry(c, peer, story.id);
     }
     let Some(entry) = decode_story_item(peer, &update.story, c.session.user_id) else {
         return;
@@ -45,7 +46,7 @@ pub(in crate::client) fn update(c: &mut TelegramClient, update: &types::UpdateSt
             .state
             .viewer
             .as_ref()
-            .is_some_and(|v| v.peer == peer)
+            .is_some_and(|v| v.peer == peer && v.saved.is_none())
         && c.stories
             .state
             .peers
@@ -58,7 +59,7 @@ pub(in crate::client) fn update(c: &mut TelegramClient, update: &types::UpdateSt
             });
     merge(c, entry);
     if alert {
-        notifications::story(c, peer, story.id);
+        notifications::story(c, peer, story.id, story.expire_date);
     }
 }
 
@@ -66,15 +67,16 @@ pub(in crate::client) fn merge(c: &mut TelegramClient, entry: StoryEntry) {
     let peer = entry.peer;
     c.stories.changed(peer, entry.id);
     c.stories.track(&entry);
-    let title = sync::display_name_for_peer(c, peer);
-    let username = resolve_peer_username(c, peer);
     let state = &mut c.stories.state;
     if let Some(row) = state.peers.iter_mut().find(|row| row.peer == peer) {
         if let Some(existing) = row.stories.iter_mut().find(|s| s.id == entry.id) {
             *existing = entry;
         } else {
             let index = row.stories.partition_point(|s| s.id < entry.id);
-            if let Some(viewer) = state.viewer.as_mut().filter(|v| v.peer == peer)
+            if let Some(viewer) = state
+                .viewer
+                .as_mut()
+                .filter(|v| v.peer == peer && v.saved.is_none())
                 && index <= viewer.story_index
             {
                 viewer.story_index += 1;
@@ -82,23 +84,29 @@ pub(in crate::client) fn merge(c: &mut TelegramClient, entry: StoryEntry) {
             row.stories.insert(index, entry);
         }
     } else {
-        state.peers.push(PeerStoriesTrayItem {
-            peer,
-            title,
-            username,
-            avatar_color: (peer.stable_key().unsigned_abs() % 8) as u8,
-            max_read_id: c
-                .stories
-                .read_through
-                .get(&peer)
-                .copied()
-                .unwrap_or_default(),
-            muted: false,
-            is_self: matches!(peer, ChatId::User(uid) if Some(uid) == c.session.user_id),
-            stories: vec![entry],
-        });
+        let row = single(c, entry);
+        c.stories.state.peers.push(row);
     }
     c.mark_dirty_slices(DirtySlices::STORIES);
+}
+
+pub(super) fn single(c: &TelegramClient, entry: StoryEntry) -> PeerStoriesTrayItem {
+    let peer = entry.peer;
+    PeerStoriesTrayItem {
+        peer,
+        title: sync::display_name_for_peer(c, peer),
+        username: resolve_peer_username(c, peer),
+        avatar_color: (peer.stable_key().unsigned_abs() % 8) as u8,
+        max_read_id: c
+            .stories
+            .read_through
+            .get(&peer)
+            .copied()
+            .unwrap_or_default(),
+        muted: false,
+        is_self: matches!(peer, ChatId::User(uid) if Some(uid) == c.session.user_id),
+        stories: vec![entry],
+    }
 }
 
 pub(in crate::client) fn read(c: &mut TelegramClient, peer: ChatId, through: i32) {
@@ -123,10 +131,10 @@ pub(super) fn dismiss(c: &mut TelegramClient, peer: ChatId, matches: impl Fn(i32
     if c.stories
         .alerts
         .get(&peer)
-        .is_some_and(|(id, _)| matches(*id))
-        && let Some((_, key)) = c.stories.alerts.remove(&peer)
+        .is_some_and(|alert| matches(alert.id))
+        && let Some(alert) = c.stories.alerts.remove(&peer)
     {
-        default_notifier().cancel(&key);
+        default_notifier().cancel(&alert.key);
     }
 }
 
@@ -147,27 +155,37 @@ pub(in crate::client) fn restrict(c: &mut TelegramClient, peer: ChatId) {
     dismiss(c, peer, |_| true);
 }
 
-pub(super) fn remove_from_tray(c: &mut TelegramClient, peer: ChatId, id: i32) {
-    let state = &mut c.stories.state;
-    if let Some(row) = state.peers.iter_mut().find(|p| p.peer == peer)
-        && let Some(index) = row.stories.iter().position(|s| s.id == id)
-    {
-        row.stories.remove(index);
-        if let Some(viewer) = state.viewer.as_mut().filter(|v| v.peer == peer) {
-            if viewer.story_index == index {
-                state.viewer = None;
-            } else if index < viewer.story_index {
-                viewer.story_index -= 1;
-            }
-        }
+pub(super) fn expire_entry(c: &mut TelegramClient, peer: ChatId, id: i32) {
+    if !super::tray::withdraw(c, |s| s.peer == peer && s.id == id) {
+        dismiss_entry(c, peer, id);
     }
-    state.peers.retain(|p| !p.stories.is_empty());
+}
+
+pub(super) fn dismiss_entry(c: &mut TelegramClient, peer: ChatId, id: i32) {
+    if c.stories
+        .preview
+        .as_ref()
+        .is_some_and(|s| s.peer == peer && s.id == id && !s.pinned)
+    {
+        crate::client::deep_link_preview::handle_close(c);
+    }
+    super::reactions::dismiss(c, peer, |current| current == id);
+    dismiss(c, peer, |current| current == id);
+    c.mark_dirty_slices(DirtySlices::STORIES);
 }
 
 pub(in crate::client) fn remove(c: &mut TelegramClient, peer: ChatId, id: i32) {
     c.stories.changed(peer, id);
-    remove_from_tray(c, peer, id);
+    expire_entry(c, peer, id);
     let state = &mut c.stories.state;
+    if state
+        .viewer
+        .as_ref()
+        .and_then(|v| v.saved.as_ref())
+        .is_some_and(|row| row.peer == peer && row.stories.iter().any(|s| s.id == id))
+    {
+        state.viewer = None;
+    }
     state
         .archive_stories
         .retain(|s| s.peer != peer || s.id != id);
@@ -183,7 +201,4 @@ pub(in crate::client) fn remove(c: &mut TelegramClient, peer: ChatId, id: i32) {
         crate::client::deep_link_preview::handle_close(c);
     }
     super::reactions::supersede(c, peer, id);
-    super::reactions::dismiss(c, peer, |current| current == id);
-    dismiss(c, peer, |current| current == id);
-    c.mark_dirty_slices(DirtySlices::STORIES);
 }

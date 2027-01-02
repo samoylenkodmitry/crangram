@@ -1,10 +1,10 @@
-//! Keep story selection stable across delayed pages, replacements and broadcast expiry.
+//! Keep story selection stable across delayed pages, replacements and story expiry.
 
 use super::{ChatId, PeerStoriesTrayItem, StoriesStore, TelegramClient, TrayFetchMode, live};
-use crate::{DirtySlices, StoryBroadcast, StoryEntry, client::group_calls::listener};
+use crate::{StoryEntry, StoryMediaKind, client::group_calls::listener};
 
-fn deadline(story: StoryBroadcast) -> u64 {
-    u64::try_from(story.expires).unwrap_or_default() * 1000
+pub(super) fn deadline(seconds: i32) -> u64 {
+    u64::try_from(seconds).unwrap_or_default() * 1000
 }
 
 impl StoriesStore {
@@ -15,19 +15,25 @@ impl StoriesStore {
     }
 
     pub(super) fn track(&mut self, entry: &StoryEntry) {
-        if let Some(at) = entry.broadcast().map(deadline) {
-            self.next_broadcast = Some(self.next_broadcast.map_or(at, |old| old.min(at)));
+        let at = deadline(entry.expire_date);
+        self.next_story_expiry = Some(self.next_story_expiry.map_or(at, |old| old.min(at)));
+        if let Some(alert) = self
+            .alerts
+            .get_mut(&entry.peer)
+            .filter(|a| a.id == entry.id)
+        {
+            alert.expires = entry.expire_date;
         }
     }
 
     fn reschedule(&mut self) {
-        self.next_broadcast = self
+        self.next_story_expiry = self
             .state
             .peers
             .iter()
             .flat_map(|row| &row.stories)
-            .filter_map(StoryEntry::broadcast)
-            .map(deadline)
+            .map(|entry| deadline(entry.expire_date))
+            .chain(self.alerts.values().map(|a| deadline(a.expires)))
             .min();
     }
 
@@ -37,14 +43,19 @@ impl StoriesStore {
         mut incoming: Vec<PeerStoriesTrayItem>,
     ) {
         let peers = &mut self.state.peers;
-        let selected = self.state.viewer.as_ref().and_then(|viewer| {
-            peers
-                .iter()
-                .find(|row| row.peer == viewer.peer)?
-                .stories
-                .get(viewer.story_index)
-                .map(|s| (s.peer, s.id))
-        });
+        let selected = self
+            .state
+            .viewer
+            .as_ref()
+            .filter(|v| v.saved.is_none())
+            .and_then(|viewer| {
+                peers
+                    .iter()
+                    .find(|row| row.peer == viewer.peer)?
+                    .stories
+                    .get(viewer.story_index)
+                    .map(|s| (s.peer, s.id))
+            });
         // Rows edited while this request was in flight have already been filtered
         // from the reply. Move the newer entries over, including newly added peers.
         for (peer, changed) in self.tray_changes.drain() {
@@ -74,7 +85,7 @@ impl StoriesStore {
         } else {
             *peers = incoming;
         }
-        if let Some(viewer) = self.state.viewer.as_mut() {
+        if let Some(viewer) = self.state.viewer.as_mut().filter(|v| v.saved.is_none()) {
             let index = selected.and_then(|(peer, id)| {
                 peers
                     .iter()
@@ -93,23 +104,43 @@ impl StoriesStore {
     }
 }
 
+fn preview_expiry(c: &TelegramClient) -> Option<u64> {
+    c.stories
+        .preview
+        .as_ref()
+        .filter(|entry| !entry.pinned || matches!(entry.media_kind, StoryMediaKind::Live(_)))
+        .map(|entry| deadline(entry.expire_date))
+}
+
 pub(in crate::client) fn next_expiry(c: &TelegramClient) -> Option<u64> {
     c.stories
-        .next_broadcast
+        .next_story_expiry
         .into_iter()
-        .chain(c.group_call.watching_story.map(deadline))
+        .chain(c.group_call.watching_story.map(|s| deadline(s.expires)))
+        .chain(preview_expiry(c))
         .min()
 }
 
 pub(in crate::client) fn expire(c: &mut TelegramClient, now: u64) {
     if c.group_call
         .watching_story
-        .is_some_and(|s| deadline(s) <= now)
+        .is_some_and(|s| deadline(s.expires) <= now)
     {
         listener::end(c);
     }
-    if c.stories.next_broadcast.is_some_and(|at| at <= now) {
-        withdraw(c, |s| deadline(s) <= now);
+    if preview_expiry(c).is_some_and(|at| at <= now) {
+        crate::client::deep_link_preview::handle_close(c);
+    }
+    if c.stories.next_story_expiry.is_some_and(|at| at <= now) {
+        // A replacement page may have evicted the row before its alert expires.
+        c.stories.alerts.retain(|_, alert| {
+            if deadline(alert.expires) <= now {
+                cranpose_services::default_notifier().cancel(&alert.key);
+                return false;
+            }
+            true
+        });
+        withdraw(c, |s| deadline(s.expire_date) <= now);
     }
 }
 
@@ -117,25 +148,50 @@ pub(in crate::client) fn discarded(c: &mut TelegramClient, peer: Option<ChatId>,
     if c.stories.state.tray_loading {
         c.stories.ended_calls.insert((peer, call_id));
     }
-    withdraw(c, |s| {
-        peer.is_none_or(|p| p == s.peer) && s.target.call.id == call_id
-    });
+    let ended = |entry: &StoryEntry| {
+        entry
+            .broadcast()
+            .is_some_and(|s| peer.is_none_or(|p| p == s.peer) && s.target.call.id == call_id)
+    };
+    if c.stories.preview.as_ref().is_some_and(ended) {
+        crate::client::deep_link_preview::handle_close(c);
+    }
+    withdraw(c, ended);
 }
 
-fn withdraw(c: &mut TelegramClient, matches: impl Fn(StoryBroadcast) -> bool) {
-    let removed: Vec<_> = c
-        .stories
-        .state
-        .peers
-        .iter()
-        .flat_map(|row| &row.stories)
-        .filter_map(StoryEntry::broadcast)
-        .filter(|s| matches(*s))
-        .collect();
-    for story in removed {
-        live::remove_from_tray(c, story.peer, story.target.id);
-        live::dismiss(c, story.peer, |id| id == story.target.id);
-        c.mark_dirty_slices(DirtySlices::STORIES);
+pub(super) fn withdraw(c: &mut TelegramClient, matches: impl Fn(&StoryEntry) -> bool) -> bool {
+    let state = &mut c.stories.state;
+    let mut removed = Vec::new();
+    // A resume can expire many peers at once. Retain rows in a single pass.
+    for row in &mut state.peers {
+        let selected = state
+            .viewer
+            .as_ref()
+            .filter(|v| v.saved.is_none() && v.peer == row.peer)
+            .and_then(|v| row.stories.get(v.story_index))
+            .map(|s| s.id);
+        row.stories.retain(|s| {
+            if matches(s) {
+                removed.push((s.peer, s.id));
+                return false;
+            }
+            true
+        });
+        if let Some(id) = selected
+            && let Some(viewer) = state.viewer.as_mut()
+        {
+            if let Some(index) = row.stories.iter().position(|s| s.id == id) {
+                viewer.story_index = index;
+            } else {
+                state.viewer = None;
+            }
+        }
+    }
+    state.peers.retain(|p| !p.stories.is_empty());
+    let changed = !removed.is_empty();
+    for (peer, id) in removed {
+        live::dismiss_entry(c, peer, id);
     }
     c.stories.reschedule();
+    changed
 }
