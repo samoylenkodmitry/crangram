@@ -48,7 +48,14 @@ pub(super) fn StorageReport(
     if !report.items.is_empty() || browser.kind.is_some() {
         SegmentedChoice(
             TABS.iter()
-                .map(|&(_, label, tag)| Segment::tagged(label, tag))
+                .map(|&(kind, label, tag)| {
+                    let label = if browser.chat.is_some() && kind.is_none() {
+                        "All"
+                    } else {
+                        label
+                    };
+                    Segment::tagged(label, tag)
+                })
                 .collect(),
             Some(tab),
             palette,
@@ -59,10 +66,13 @@ pub(super) fn StorageReport(
             },
         );
     }
-    if browser.kind.is_none() {
+    if browser.kind.is_none() && browser.chat.is_none() {
         ChatList(Arc::clone(report), !selected, vm, palette);
     } else {
-        key(tab, || ItemList(browser, false, vm, palette));
+        SelectionControls(browser, vm, palette);
+        key((tab, browser.chat), || {
+            ItemList(browser, false, vm, palette)
+        });
     }
     if selected {
         Row(
@@ -96,9 +106,50 @@ pub(super) fn StorageReport(
 }
 
 #[composable]
+fn SelectionControls(
+    browser: &StorageBrowser,
+    vm: Handle<SettingsViewModel>,
+    palette: CrangramPalette,
+) {
+    let shown = browser.clone();
+    Row(
+        Modifier::empty().fill_max_width(),
+        RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
+        move || {
+            if shown.chat.is_some() && shown.selected.is_empty() {
+                PillButton(
+                    "All chats".into(),
+                    palette.surface,
+                    palette.text_primary,
+                    Modifier::empty().weight(1.0).test_tag("storage-all-chats"),
+                    move || vm.get().on_all_chats(),
+                );
+            }
+            if !shown.visible.is_empty() {
+                let visible = shown.clone();
+                let action = if shown.all_visible_selected() {
+                    "Deselect all"
+                } else {
+                    "Select all"
+                };
+                PillButton(
+                    action.into(),
+                    palette.accent_soft,
+                    palette.accent_text,
+                    Modifier::empty()
+                        .weight(1.0)
+                        .test_tag("storage-select-visible"),
+                    move || vm.get().on_toggle_visible(&visible),
+                );
+            }
+        },
+    );
+}
+
+#[composable]
 fn UsageSummary(browser: &StorageBrowser, tab: usize, palette: CrangramPalette) {
     let report = &browser.report;
-    let total = report.total_bytes();
+    let total: u64 = browser.sizes.iter().sum();
     let incomplete = report.incomplete;
     let sizes = browser.sizes;
     let colors = [
@@ -107,7 +158,13 @@ fn UsageSummary(browser: &StorageBrowser, tab: usize, palette: CrangramPalette) 
         palette.warning_amber,
         palette.secret_green,
     ];
-    let heading = if tab == 0 {
+    let heading = if let Some(chat) = browser.chat {
+        report
+            .chats
+            .iter()
+            .find(|row| row.chat == chat)
+            .map_or_else(|| "Selected chat".to_owned(), |row| row.title.clone())
+    } else if tab == 0 {
         "Media on this device".to_owned()
     } else {
         format!("{} · {} on device", TABS[tab].1, size_label(total))
@@ -115,7 +172,12 @@ fn UsageSummary(browser: &StorageBrowser, tab: usize, palette: CrangramPalette) 
     let value = if incomplete && total == 0 {
         "Unavailable".into()
     } else {
-        size_label(if tab == 0 { total } else { sizes[tab] })
+        let amount = size_label(if tab == 0 { total } else { sizes[tab] });
+        if browser.chat.is_some() {
+            format!("{amount} removable")
+        } else {
+            amount
+        }
     };
     Row(
         crate::glass::card(Modifier::empty().fill_max_width(), 24.0, palette)
@@ -168,10 +230,11 @@ fn UsageSummary(browser: &StorageBrowser, tab: usize, palette: CrangramPalette) 
                 Modifier::empty().weight(1.0),
                 ColumnSpec::new().vertical_arrangement(LinearArrangement::SpacedBy(2.0)),
                 move || {
-                    Text(
+                    TextWithOptions(
                         heading.clone(),
-                        Modifier::empty(),
+                        Modifier::empty().fill_max_width(),
                         text_style(14.0, FontWeight::MEDIUM, palette.text_secondary),
+                        single_line_options(),
                     );
                     Text(
                         value.clone(),

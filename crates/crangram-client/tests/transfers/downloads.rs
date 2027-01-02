@@ -399,7 +399,10 @@ fn a_stopped_download_goes_on_from_its_last_part() {
     let state = &app.client.snapshot_ref().downloads;
     let document_id = state[0].document_id;
     let paused = app.client.storage_scan().measure();
-    app.client.dispatch(ClientCommand::ClearChatCache(CHAT));
+    app.client.dispatch(ClientCommand::ClearChatCache {
+        account: paused.account.expect("signed in"),
+        chat: CHAT,
+    });
     let usage = app.client.storage_scan().measure();
     assert_eq!(usage, paused);
     assert!(usage.total_bytes() > 0 && usage.total_bytes() < size as u64);
@@ -800,6 +803,28 @@ fn a_storage_selection_removes_only_the_chosen_local_copies() {
             .collect::<Vec<_>>(),
         [size as u64, 15, 10, 4]
     );
+    assert_eq!(
+        report
+            .chat_items(CHAT)
+            .map(|(index, item)| (index, item.bytes()))
+            .collect::<Vec<_>>(),
+        [(0, size as u64), (1, 15), (2, 10), (3, 4)]
+    );
+    assert_eq!(
+        report
+            .chat_items(crangram_client::ChatId::Secret(77))
+            .count(),
+        0
+    );
+    assert_eq!(
+        report
+            .chat_items(crangram_client::ChatId::User(770))
+            .count(),
+        0
+    );
+    let mut stale = report.clone();
+    stale.account = None;
+    assert_eq!(stale.chat_items(CHAT).count(), 0);
     report.items.pop();
     save_media(&changed, b"updated").expect("replacement");
     app.client
@@ -886,7 +911,10 @@ fn a_forward_in_another_conversation_moves_a_single_document_into_shared_files()
     assert_eq!(usage.total_bytes(), size as u64);
     assert_eq!(usage.shared_bytes, size as u64);
     assert!(usage.chats.is_empty());
-    app.client.dispatch(ClientCommand::ClearChatCache(CHAT));
+    app.client.dispatch(ClientCommand::ClearChatCache {
+        account: usage.account.expect("signed in"),
+        chat: CHAT,
+    });
     assert_eq!(
         app.client.storage_scan().measure(),
         usage,
@@ -1271,16 +1299,23 @@ fn clear_chat_cache_releases_only_selected_cloud_files_and_allows_redownload() {
         save_media(raw, b"data").expect("write media");
     }
     let before = app.client.storage_scan().measure();
-    app.client
-        .dispatch(ClientCommand::ClearChatCache(ChatId::Secret(77)));
-    app.client
-        .dispatch(ClientCommand::ClearChatCache(ChatId::User(770)));
+    app.client.dispatch(ClientCommand::ClearChatCache {
+        account: before.account.expect("signed in"),
+        chat: ChatId::Secret(77),
+    });
+    app.client.dispatch(ClientCommand::ClearChatCache {
+        account: before.account.expect("signed in"),
+        chat: ChatId::User(770),
+    });
     assert_eq!(
         app.client.storage_scan().measure(),
         before,
         "unavailable chat"
     );
-    app.client.dispatch(ClientCommand::ClearChatCache(CHAT));
+    app.client.dispatch(ClientCommand::ClearChatCache {
+        account: before.account.expect("signed in"),
+        chat: CHAT,
+    });
     wait_for_film(&mut app);
     let after = app.client.storage_scan().measure();
     assert_eq!(before.total_bytes() - after.total_bytes(), size as u64 + 8);

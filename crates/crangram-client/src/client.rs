@@ -3467,16 +3467,18 @@ impl TelegramClient {
                 last_name,
                 about,
             } => sync::handle_update_profile(self, first_name, last_name, about),
-            ClientCommand::ClearChatCache(chat) => {
-                self.status_banner = Some(match storage_usage::clear_chat(self, chat) {
-                    Ok(true) => "Cached media removed for this chat".into(),
-                    Ok(false) => "No completed media to remove".into(),
-                    Err(err) => {
-                        log::warn!("failed to clear chat media: {err}");
-                        "Could not clear all cached media in this chat".into()
-                    }
-                });
-                self.mark_dirty_slices(DirtySlices::BANNER);
+            ClientCommand::ClearChatCache { account, chat } => {
+                if self.session.account_key() == Some(account) {
+                    self.status_banner = Some(match storage_usage::clear_chat(self, chat) {
+                        Ok(true) => "Cached media removed for this chat".into(),
+                        Ok(false) => "No completed media to remove".into(),
+                        Err(err) => {
+                            log::warn!("failed to clear chat media: {err}");
+                            "Could not clear all cached media in this chat".into()
+                        }
+                    });
+                    self.mark_dirty_slices(DirtySlices::BANNER);
+                }
             }
             ClientCommand::RefreshCachedFiles => downloads::refresh_cached(self),
             ClientCommand::ClearCachedItems(items) => {

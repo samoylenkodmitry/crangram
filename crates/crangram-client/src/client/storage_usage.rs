@@ -63,6 +63,14 @@ pub struct StorageUsage {
 }
 
 impl StorageUsage {
+    /// Indexed removable files in one conversation, in descending size order.
+    /// The original indices let a selection refer to this exact scan.
+    pub fn chat_items(&self, chat: ChatId) -> impl Iterator<Item = (usize, &CachedItem)> {
+        self.items.iter().enumerate().filter(move |(_, item)| {
+            !chat.is_secret() && self.account == Some(item.account) && item.chat == chat
+        })
+    }
+
     /// Known bytes on this device, including saved parts of incomplete downloads.
     #[must_use]
     pub fn total_bytes(&self) -> u64 {

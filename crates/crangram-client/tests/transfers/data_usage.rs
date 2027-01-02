@@ -336,7 +336,19 @@ fn cache_retention_prunes_expired_media_blobs_refreshes_on_load_and_isolates_acc
             .any(|row| row.chat == chat && row.bytes == 5)
     );
     assert!(usage.shared_bytes >= 5);
-    s.client.dispatch(ClientCommand::ClearChatCache(chat));
+    s.client.dispatch(ClientCommand::ClearChatCache {
+        account: ACCOUNT_B,
+        chat,
+    });
+    assert_eq!(
+        s.client.storage_scan().measure(),
+        usage,
+        "a delayed confirmation from another account cannot clear local copies"
+    );
+    s.client.dispatch(ClientCommand::ClearChatCache {
+        account: ACCOUNT_A,
+        chat,
+    });
     assert_eq!(
         load_media(&shared_photo).expect("lookup").as_deref(),
         Some(b"photo".as_slice())
