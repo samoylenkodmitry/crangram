@@ -172,13 +172,31 @@ impl StoriesViewModel {
             .dispatch(ClientCommand::StartLiveStory(request));
     }
 
+    pub(crate) fn on_load_authors(&self, target: crangram_client::LiveStoryTarget) {
+        self.telegram
+            .dispatch(ClientCommand::LoadLiveStoryAuthors(target));
+    }
+
+    pub(crate) fn on_select_author(
+        &self,
+        target: crangram_client::LiveStoryTarget,
+        author: ChatId,
+    ) {
+        self.telegram
+            .dispatch(ClientCommand::SetLiveStoryAuthor { target, author });
+    }
+
     pub(crate) fn on_send_live_story_comment(
         &self,
         target: crangram_client::LiveStoryTarget,
+        author: ChatId,
         text: String,
     ) {
-        self.telegram
-            .dispatch(ClientCommand::SendLiveStoryComment { target, text });
+        self.telegram.dispatch(ClientCommand::SendLiveStoryComment {
+            target,
+            author,
+            text,
+        });
     }
 
     pub(crate) fn on_end_live_story(

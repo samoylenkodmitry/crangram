@@ -4819,7 +4819,7 @@ pub(crate) fn ComposerArea(
     {
         crate::send_as_picker::SendAsPickerDialog(
             state,
-            vm,
+            crate::send_as_picker::SendAsSurface::Chat(vm),
             palette,
             Callback::new(move || pick_send_as.set(false)),
         );

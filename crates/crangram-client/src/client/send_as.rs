@@ -67,6 +67,36 @@ fn request_send_as(c: &mut TelegramClient, chat: ChatId) {
     c.send_rpc_tracked(&req, PendingRpc::GetSendAs { chat });
 }
 
+fn option(c: &TelegramClient, peer_chat: ChatId, premium_required: bool) -> SendAsOption {
+    let title = messaging::dialog_title_for(c, peer_chat);
+    let (username, subtitle) = match peer_chat {
+        ChatId::User(uid) => (
+            c.users.get(&uid).and_then(|u| u.username.clone()),
+            "Personal account".to_owned(),
+        ),
+        ChatId::Channel(cid) | ChatId::Group(cid) => {
+            let rec = c.chats.get(&cid);
+            (
+                rec.and_then(|r| r.username.clone()),
+                rec.map_or_else(|| "Channel".to_owned(), format_chat_subtitle),
+            )
+        }
+        ChatId::Secret(_) => (None, String::new()),
+    };
+    SendAsOption {
+        peer: peer_chat,
+        title,
+        username,
+        subtitle,
+        premium_required,
+        avatar_color: (peer_chat.stable_key().unsigned_abs() % 8) as u8,
+        avatar_bytes: c.avatar_cache.get(&peer_chat.stable_key()).cloned(),
+    }
+}
+pub(super) fn available(c: &TelegramClient, peer: ChatId) -> SendAsOption {
+    option(c, peer, false)
+}
+
 pub(crate) fn on_send_as_peers(c: &mut TelegramClient, chat: ChatId, body: &[u8]) {
     let Ok(resp) = types::channels::SendAsPeers::from_bytes(body) else {
         on_get_send_as_error_text(c, chat, "Failed to decode posting identities");
@@ -77,35 +107,8 @@ pub(crate) fn on_send_as_peers(c: &mut TelegramClient, chat: ChatId, body: &[u8]
     let options: Vec<SendAsOption> = resp
         .peers
         .iter()
-        .map(|entry| {
-            let peer_chat = peer_to_chat_id(&entry.peer);
-            let title = messaging::dialog_title_for(c, peer_chat);
-            let (username, subtitle) = match peer_chat {
-                ChatId::User(uid) => (
-                    c.users.get(&uid).and_then(|u| u.username.clone()),
-                    "Personal account".to_owned(),
-                ),
-                ChatId::Channel(cid) | ChatId::Group(cid) => {
-                    let rec = c.chats.get(&cid);
-                    (
-                        rec.and_then(|r| r.username.clone()),
-                        rec.map_or_else(|| "Channel".to_owned(), format_chat_subtitle),
-                    )
-                }
-                ChatId::Secret(_) => (None, String::new()),
-            };
-            SendAsOption {
-                peer: peer_chat,
-                title,
-                username,
-                subtitle,
-                premium_required: entry.premium_required,
-                avatar_color: (peer_chat.stable_key().unsigned_abs() % 8) as u8,
-                avatar_bytes: c.avatar_cache.get(&peer_chat.stable_key()).cloned(),
-            }
-        })
+        .map(|entry| option(c, peer_to_chat_id(&entry.peer), entry.premium_required))
         .collect();
-
     let key = chat.stable_key();
     let persisted = c.send_as_defaults.get(&key).copied();
     let state = c.send_as_peers.entry(key).or_default();

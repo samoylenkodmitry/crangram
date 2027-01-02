@@ -4294,8 +4294,18 @@ impl TelegramClient {
             ClientCommand::StartLiveStory(req) => {
                 story_extras::handle_start_live_story(self, req);
             }
-            ClientCommand::SendLiveStoryComment { target, text } => {
-                story_extras::live::comment(self, target, text);
+            ClientCommand::LoadLiveStoryAuthors(target) => {
+                story_extras::live::authors::load(self, target)
+            }
+            ClientCommand::SetLiveStoryAuthor { target, author } => {
+                story_extras::live::authors::select(self, target, author)
+            }
+            ClientCommand::SendLiveStoryComment {
+                target,
+                author,
+                text,
+            } => {
+                story_extras::live::comment(self, target, author, text);
             }
             ClientCommand::EndLiveStory { target, action } => {
                 story_extras::live::end(self, target, action);

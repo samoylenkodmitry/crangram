@@ -21,10 +21,10 @@ pub struct SendAsOption {
     pub avatar_bytes: Option<SharedBytes>,
 }
 
-/// Active chat's posting identity options and currently selected default.
+/// Posting identity options for a chat or one live story.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SendAsState {
-    /// Eligible supergroup or channel where messages are being composed.
+    /// Chat or live story owner for which the choices were requested.
     pub chat: ChatId,
     /// Candidate identities returned by Telegram, ordered as returned by `channels.getSendAs`.
     pub peers: Vec<SendAsOption>,
@@ -32,7 +32,7 @@ pub struct SendAsState {
     pub selected: Option<ChatId>,
     /// Whether `channels.getSendAs` is currently in flight.
     pub loading: bool,
-    /// Whether `messages.saveDefaultSendAs` is currently in flight.
+    /// Whether Telegram has yet to confirm the new default identity.
     pub saving: bool,
     /// Last recoverable RPC error for loading or saving the posting identity.
     pub error: Option<String>,
