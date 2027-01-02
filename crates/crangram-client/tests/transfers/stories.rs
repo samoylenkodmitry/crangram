@@ -99,6 +99,7 @@ pub(super) fn broadcast_story(id: i32, now: i32, media: enums::MessageMedia) -> 
 }
 
 fn sample_story(id: i32, caption: &str, out: bool, pinned: bool) -> enums::StoryItem {
+    let now = cranpose_services::unix_time_secs() as i32;
     enums::StoryItem::StoryItem(Box::new(types::StoryItem {
         pinned,
         public: true,
@@ -110,10 +111,10 @@ fn sample_story(id: i32, caption: &str, out: bool, pinned: bool) -> enums::Story
         selected_contacts: false,
         out,
         id,
-        date: 1_700_000_000 + id,
+        date: now,
         from_id: None,
         fwd_from: None,
-        expire_date: 1_700_086_400 + id,
+        expire_date: now + DEFAULT_STORY_PERIOD_SECS,
         caption: Some(caption.to_owned()),
         entities: None,
         media: Box::new(enums::MessageMedia::Empty(types::MessageMediaEmpty)),
@@ -131,6 +132,15 @@ fn sample_story(id: i32, caption: &str, out: bool, pinned: bool) -> enums::Story
         albums: None,
         music: None,
     }))
+}
+
+fn expired_item(id: i32) -> enums::StoryItem {
+    let mut item = sample_story(id, "Edited caption", true, true);
+    if let enums::StoryItem::StoryItem(row) = &mut item {
+        row.expire_date = cranpose_services::unix_time_secs() as i32 - 1;
+        row.date = row.expire_date - DEFAULT_STORY_PERIOD_SECS;
+    }
+    item
 }
 
 fn empty_updates_bytes() -> Vec<u8> {
@@ -347,7 +357,10 @@ fn stories_publish_edit_pin_archive_highlights_viewers_pagination_and_delete() {
                     peer_stories: vec![types::PeerStories {
                         peer: enums::Peer::User(types::PeerUser { user_id: self_id }),
                         max_read_id: Some(77),
-                        stories: vec![sample_story(77, "Original caption", true, false)],
+                        stories: vec![
+                            expired_item(76),
+                            sample_story(77, "Original caption", true, false),
+                        ],
                     }],
                     chats: vec![],
                     users: vec![sample_user(self_id, "Me", true)],
@@ -574,7 +587,36 @@ fn stories_publish_edit_pin_archive_highlights_viewers_pagination_and_delete() {
     app.client.tick();
     assert!(app.tick_until(|c| c.snapshot_ref().stories.highlight_stories.len() == 1));
 
-    // 5. Deleting the story removes it from tray, highlights, and closes viewer.
+    // Expiry withdraws the active copy. A saved story opens independently.
+    app.deliver(
+        types::UpdateShort {
+            date: cranpose_services::unix_time_secs() as i32,
+            update: types::UpdateStory {
+                peer: enums::Peer::User(types::PeerUser { user_id: self_id }),
+                story: expired_item(77),
+            }
+            .into(),
+        }
+        .to_bytes(),
+    );
+    let state = &app.client.snapshot_ref().stories;
+    assert!(state.peers.is_empty());
+    assert!(state.viewer.is_none());
+    assert_eq!(state.highlight_stories[0].id, 77);
+    app.client.dispatch(ClientCommand::OpenStoryViewer {
+        peer: self_peer,
+        story_id: Some(77),
+    });
+    app.client.tick();
+    let state = &app.client.snapshot_ref().stories;
+    assert!(state.peers.is_empty());
+    let viewer = state.viewer.as_ref().expect("saved story");
+    assert_eq!(
+        viewer.source(&state.peers).expect("highlight").stories[viewer.story_index].id,
+        77
+    );
+
+    // An explicit deletion also closes the saved viewer.
     app.client.dispatch(ClientCommand::DeleteStory {
         peer: self_peer,
         story_id: 77,

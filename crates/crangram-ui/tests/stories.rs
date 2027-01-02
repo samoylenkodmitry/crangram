@@ -113,6 +113,7 @@ fn story_tray_and_incoming_viewer_dispatch_open_react_reply_mute_and_report() {
     viewer_snap.stories = StoriesState {
         peers: vec![alice_tray],
         viewer: Some(ActiveStoryViewer {
+            saved: None,
             peer: alice,
             story_index: 0,
             reply_sending: false,
@@ -222,6 +223,7 @@ fn own_story_composer_edit_highlights_collection_and_viewers_dispatch_commands()
             stories: vec![sample_story(self_peer, 77, "Original", true, false)],
         }],
         viewer: Some(ActiveStoryViewer {
+            saved: None,
             peer: self_peer,
             story_index: 0,
             reply_sending: false,
@@ -308,6 +310,11 @@ fn own_story_composer_edit_highlights_collection_and_viewers_dispatch_commands()
 
     robot.find_by_tag("story-collection-dialog").assert_exists();
     robot.find_by_tag("story-collection-row-50").assert_exists();
+    assert!(robot.find_by_tag("story-collection-view-50").click());
+    robot.wait_for_motion();
+    assert!(coll_cmds.borrow().iter().any(|cmd| matches!(cmd,
+        ClientCommand::OpenStoryViewer { peer,story_id:Some(50) } if *peer == self_peer
+    )));
     assert!(robot.find_by_tag("story-collection-pin-50").click());
     robot.wait_for_motion();
     assert!(coll_cmds.borrow().iter().any(|cmd| matches!(

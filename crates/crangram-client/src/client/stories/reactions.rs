@@ -95,7 +95,8 @@ fn process(c: &mut TelegramClient, update: &types::UpdateNewStoryReaction, refre
         .as_ref()
         .filter(|v| v.peer == publisher)
         .filter(|v| {
-            tray.and_then(|row| row.stories.get(v.story_index))
+            v.source(&state.peers)
+                .and_then(|row| row.stories.get(v.story_index))
                 .is_some_and(|s| s.id == id)
         });
     let open = visible.is_some() && c.app_lock.visible();

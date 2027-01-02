@@ -320,7 +320,7 @@ fn StoryViewerDialog(
     vm: Handle<StoriesViewModel>,
     palette: CrangramPalette,
 ) {
-    let Some(peer_item) = state.peers.iter().find(|p| p.peer == viewer.peer).cloned() else {
+    let Some(peer_item) = viewer.source(&state.peers).cloned() else {
         return;
     };
     let Some(story) = peer_item.stories.get(viewer.story_index).cloned() else {
@@ -1574,6 +1574,16 @@ fn CollectionStoryRow(
                 Modifier::empty().fill_max_width(),
                 RowSpec::new().horizontal_arrangement(LinearArrangement::SpacedBy(8.0)),
                 move || {
+                    if !matches!(story.media_kind, crangram_client::StoryMediaKind::Live(_)) {
+                        PillButtonEnabled(
+                            "View".to_owned(),
+                            palette.accent_soft,
+                            palette.accent_text,
+                            !busy,
+                            Modifier::empty().test_tag(format!("story-collection-view-{id}")),
+                            move || vm.get().on_open_viewer(peer, Some(id)),
+                        );
+                    }
                     let next_pin = if pinned {
                         StoryPinAction::Unpin
                     } else {

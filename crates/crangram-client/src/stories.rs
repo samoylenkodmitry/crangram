@@ -599,6 +599,8 @@ pub struct StoryEditDraft {
 /// State of the full-screen Story Viewer overlay (`B04` + `B05`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActiveStoryViewer {
+    /// A saved profile or archive entry opened independently of the active tray.
+    pub saved: Option<PeerStoriesTrayItem>,
     /// Peer whose stories are currently shown.
     pub peer: ChatId,
     /// Index into that peer's `stories` vector.
@@ -609,6 +611,19 @@ pub struct ActiveStoryViewer {
     pub report_submitted: bool,
     /// Optional open viewer list for an outgoing story.
     pub viewers: Option<StoryViewersState>,
+}
+
+impl ActiveStoryViewer {
+    /// Resolves the displayed row without mixing saved stories into the unread tray.
+    #[must_use]
+    pub fn source<'a>(
+        &'a self,
+        peers: &'a [PeerStoriesTrayItem],
+    ) -> Option<&'a PeerStoriesTrayItem> {
+        self.saved
+            .as_ref()
+            .or_else(|| peers.iter().find(|row| row.peer == self.peer))
+    }
 }
 
 /// Complete snapshot slice for Telegram Stories (`B04` + `B05`).
