@@ -279,3 +279,40 @@ fn both_name_fields_fit_above_the_keyboard_in_a_short_window() {
         assert!(robot.shell_mut().on_paste("Example"));
     }
 }
+
+#[test]
+fn keyboard_next_moves_to_the_optional_name_without_creating_the_account() {
+    let mut snapshot = phone_screen();
+    snapshot.auth = AuthStage::Register { terms: None };
+    let created = Rc::new(Cell::new(false));
+    let observed = Rc::clone(&created);
+    let mut robot = render(snapshot, move |cmd| {
+        let ClientCommand::RegisterAccount {
+            first_name,
+            last_name,
+            ..
+        } = cmd
+        else {
+            panic!("unexpected command")
+        };
+        assert_eq!(first_name, "Ana");
+        assert_eq!(last_name, "Lee");
+        observed.set(true);
+    });
+    assert!(robot.find_by_tag("registration-first").click());
+    assert!(robot.shell_mut().on_paste("Ana"));
+    robot.wait_for_motion();
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_down(Key::Enter, ""));
+    robot
+        .shell_mut()
+        .on_key_event(&KeyEvent::key_up(Key::Enter));
+    robot.wait_for_motion();
+    assert!(robot.shell_mut().on_paste("Lee"));
+    robot.wait_for_motion();
+    assert!(!created.get());
+    assert!(robot.find_by_tag("registration-submit").click());
+    robot.wait_for_idle();
+    assert!(created.get());
+}

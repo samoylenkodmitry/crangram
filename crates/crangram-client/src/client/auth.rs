@@ -9,7 +9,8 @@ use crangram_tl::{
 };
 use cranpose_services::{fill_random, unix_time_ms, unix_time_secs};
 pub(super) use verification::{
-    VerificationRpc, change_email, on_verification, resend, submit_email,
+    VerificationRpc, change_email, on_reset_error, on_verification, resend, reset_email,
+    submit_email,
 };
 use zeroize::Zeroize;
 
@@ -170,7 +171,7 @@ fn send_sign_in_rpc(c: &mut TelegramClient, phone: String, phone_code_hash: Stri
     let (phone_code, email_verification) = if matches!(
         c.auth_stage,
         AuthStage::EnterCode {
-            delivery: CodeDelivery::Email(..),
+            delivery: CodeDelivery::Email(..) | CodeDelivery::EmailWithReset { .. },
             ..
         }
     ) {

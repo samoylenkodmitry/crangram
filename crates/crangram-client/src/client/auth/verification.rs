@@ -9,13 +9,33 @@ use super::{
     AuthStage, CodeDelivery, PendingRpc, PhoneChallenge, TelegramClient, fail_request,
     finish_authorization, send_auth_rpc,
 };
-use crate::{ResendMethod, ResendOption};
+use crate::{LoginEmailReset, ResendMethod, ResendOption};
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum VerificationRpc {
     Resend,
     SendEmail,
     VerifyEmail,
+    ResetEmail,
+}
+
+fn next_revision(next: &mut u64) -> u64 {
+    let revision = *next;
+    *next = revision.wrapping_add(1);
+    revision
+}
+
+// The pending date is absolute. The availability period starts with this challenge.
+// https://core.telegram.org/constructor/auth.sentCodeTypeEmailCode
+fn reset_offer(method: &types::auth::SentCodeTypeEmailCode) -> Option<LoginEmailReset> {
+    if let Some(date) = method.reset_pending_date {
+        let seconds = u64::try_from(date).ok().filter(|&s| s > 0)?;
+        return Some(LoginEmailReset::PendingUntil(seconds * 1000));
+    }
+    let seconds = u64::try_from(method.reset_available_period?).ok()?;
+    Some(LoginEmailReset::AvailableAt(
+        unix_time_ms().saturating_add(seconds * 1000),
+    ))
 }
 
 fn delivery(method: enums::auth::SentCodeType) -> CodeDelivery {
@@ -30,7 +50,14 @@ fn delivery(method: enums::auth::SentCodeType) -> CodeDelivery {
         Method::SmsPhrase(v) => CodeDelivery::Phrase(v.beginning),
         Method::FragmentSms(v) => CodeDelivery::Fragment(v.url, v.length),
         Method::FirebaseSms(_) => CodeDelivery::Firebase,
-        Method::EmailCode(v) => CodeDelivery::Email(v.email_pattern, v.length),
+        Method::EmailCode(v) => match reset_offer(&v) {
+            Some(reset) => CodeDelivery::EmailWithReset {
+                pattern: v.email_pattern,
+                length: v.length,
+                reset,
+            },
+            None => CodeDelivery::Email(v.email_pattern, v.length),
+        },
         Method::SetUpEmailRequired(_) => CodeDelivery::SetUpEmail,
     }
 }
@@ -55,21 +82,23 @@ fn fallback(next: enums::auth::CodeType, timeout: Option<i32>) -> ResendOption {
 
 pub(super) fn apply(c: &mut TelegramClient, phone: String, response: enums::auth::SentCode) {
     match response {
-        enums::auth::SentCode::SentCode(sent)=>{
-            let revision=match c.auth_stage{
-                AuthStage::EnterCode{revision,..}=>revision.wrapping_add(1),
-                _=>0,
+        enums::auth::SentCode::SentCode(sent) => {
+            let revision = next_revision(&mut c.next_challenge_revision);
+            c.phone_challenge = Some(PhoneChallenge {
+                phone: phone.clone(),
+                hash: zeroize::Zeroizing::new(sent.phone_code_hash),
+            });
+            c.auth_stage = AuthStage::EnterCode {
+                phone, delivery: delivery(sent.r#type), revision,
+                resend: sent.next_type.map(|m| fallback(m, sent.timeout)),
             };
-            c.phone_challenge=Some(PhoneChallenge{phone:phone.clone(),hash:zeroize::Zeroizing::new(sent.phone_code_hash)});
-            c.auth_stage=AuthStage::EnterCode{
-                phone,delivery:delivery(sent.r#type),revision,
-                resend:sent.next_type.map(|m|fallback(m,sent.timeout)),
-            };
-            c.auth_error=None;
+            c.auth_error = None;
             c.mark_dirty();
         }
-        enums::auth::SentCode::Success(success)=>finish_authorization(c,success.authorization),
-        enums::auth::SentCode::PaymentRequired(_)=>fail_request(c,"Telegram requires a payment to send this code. CranGram does not support this purchase.".into()),
+        enums::auth::SentCode::Success(success) => finish_authorization(c, success.authorization),
+        enums::auth::SentCode::PaymentRequired(_) => fail_request(c,
+            "Telegram requires a payment to send this code. CranGram does not support this purchase.".into(),
+        ),
     }
 }
 
@@ -120,6 +149,54 @@ pub(in crate::client) fn resend(c: &mut TelegramClient) {
     request(c, &rpc, VerificationRpc::Resend);
 }
 
+pub(in crate::client) fn reset_email(
+    c: &mut TelegramClient,
+    confirmed: u64,
+    offer: LoginEmailReset,
+) {
+    let (
+        AuthStage::EnterCode {
+            delivery: CodeDelivery::EmailWithReset { reset, .. },
+            revision,
+            ..
+        },
+        Some(challenge),
+    ) = (&c.auth_stage, &c.phone_challenge)
+    else {
+        return;
+    };
+    if *revision != confirmed || *reset != offer || unix_time_ms() < reset.deadline() {
+        return;
+    }
+    let rpc = functions::auth::ResetLoginEmail {
+        phone_number: challenge.phone.clone(),
+        phone_code_hash: challenge.hash.to_string(),
+    };
+    request(c, &rpc, VerificationRpc::ResetEmail);
+}
+
+pub(in crate::client) fn on_reset_error(
+    c: &mut TelegramClient,
+    error: &crangram_mtproto::RpcErrorInfo,
+) {
+    let message = match error.message.as_str() {
+        "TASK_ALREADY_EXISTS" => {
+            "Telegram already has a pending reset. Request a new sign-in code to see its status."
+        }
+        "EMAIL_INSTALL_MISSING" => "Telegram could not find a login email to reset.",
+        _ => return super::on_auth_error(c, error),
+    };
+    // Retire this offer without invalidating the pending code or requesting another reset.
+    if let AuthStage::EnterCode { delivery, .. } = &mut c.auth_stage
+        && let CodeDelivery::EmailWithReset {
+            pattern, length, ..
+        } = delivery
+    {
+        *delivery = CodeDelivery::Email(std::mem::take(pattern), *length);
+    }
+    fail_request(c, message.into());
+}
+
 pub(in crate::client) fn submit_email(c: &mut TelegramClient, email: String) {
     let (
         AuthStage::EnterCode {
@@ -163,7 +240,7 @@ pub(in crate::client) fn change_email(c: &mut TelegramClient) {
         && matches!(delivery, CodeDelivery::ConfirmEmail(..))
     {
         *delivery = CodeDelivery::SetUpEmail;
-        *revision = revision.wrapping_add(1);
+        *revision = next_revision(&mut c.next_challenge_revision);
         c.auth_error = None;
         c.mark_dirty();
     }
@@ -185,13 +262,15 @@ pub(in crate::client) fn on_verification(
         return;
     };
     match kind {
-        VerificationRpc::Resend => super::on_send_code(c, challenge.phone.clone(), body),
+        VerificationRpc::Resend | VerificationRpc::ResetEmail => {
+            super::on_send_code(c, challenge.phone.clone(), body)
+        }
         VerificationRpc::SendEmail => {
             let Ok(sent) = types::account::SentEmailCode::from_bytes(body) else {
                 return fail_request(c, "Could not send an email code".into());
             };
             *delivery = CodeDelivery::ConfirmEmail(sent.email_pattern, sent.length);
-            *revision = revision.wrapping_add(1);
+            *revision = next_revision(&mut c.next_challenge_revision);
             c.auth_error = None;
             c.mark_dirty();
         }

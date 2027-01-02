@@ -54,8 +54,16 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
         false
     });
     let phone_input = remember(|| TextFieldState::new("")).with(|s| *s);
+    let revision = match &state.auth {
+        AuthStage::EnterCode { revision, .. } => Some(*revision),
+        _ => None,
+    };
     let scroll = key(
-        (std::mem::discriminant(&state.auth), state.editing_api),
+        (
+            std::mem::discriminant(&state.auth),
+            state.editing_api,
+            revision,
+        ),
         || remember(|| ScrollState::new(0.0)).with(|s| *s),
     );
     let insets = window_insets();
@@ -83,7 +91,13 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
                     .vertical_arrangement(LinearArrangement::SpacedBy(14.0))
                     .horizontal_alignment(HorizontalAlignment::CenterHorizontally),
                 move || {
-                    if !matches!(s.auth, AuthStage::Register { .. }) && insets.ime.bottom == 0.0 {
+                    if !s.editing_api
+                        && let Some(err) = &s.auth_error
+                    {
+                        ErrorStrip(err.clone(), scroll, palette);
+                    } else if !matches!(s.auth, AuthStage::Register { .. })
+                        && insets.ime.bottom == 0.0
+                    {
                         AuthHeader(s.connection.clone(), conn_label, palette);
                     }
                     if let Some(prev_name) = return_name.clone() {
@@ -99,11 +113,6 @@ pub(crate) fn AuthView(services: Handle<AppServices>, palette: CrangramPalette) 
                     }
                     if let Some(banner) = &s.status_banner {
                         StatusStrip(banner.clone(), palette, vm);
-                    }
-                    if !s.editing_api
-                        && let Some(err) = &s.auth_error
-                    {
-                        ErrorStrip(err.clone(), palette);
                     }
                     match s.auth.clone() {
                         AuthStage::NeedsApiCredentials { env } => {
@@ -278,7 +287,25 @@ fn StatusStrip(message: String, palette: CrangramPalette, vm: Handle<AuthViewMod
 }
 
 #[composable]
-fn ErrorStrip(message: String, palette: CrangramPalette) {
+pub(crate) fn FieldError(message: String, palette: CrangramPalette) {
+    Text(
+        message,
+        Modifier::empty()
+            .fill_max_width()
+            .live_region(cranpose::LiveRegionMode::Assertive)
+            .test_tag("auth-field-error"),
+        text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
+    );
+}
+
+#[composable]
+fn ErrorStrip(message: String, scroll: ScrollState, palette: CrangramPalette) {
+    let focus = remember(FocusRef::new).with(Clone::clone);
+    let target = focus.clone();
+    cranpose::LaunchedEffect(message.clone(), async move |_| {
+        scroll.scroll_to(0.0);
+        target.request_focus();
+    });
     Row(
         Modifier::empty()
             .fill_max_width()
@@ -297,7 +324,12 @@ fn ErrorStrip(message: String, palette: CrangramPalette) {
             VectorIcon(IconKind::Alert, palette.danger_red, 16.0);
             Text(
                 message.clone(),
-                Modifier::empty().weight(1.0),
+                Modifier::empty()
+                    .weight(1.0)
+                    .test_tag("auth-request-error")
+                    .live_region(cranpose::LiveRegionMode::Assertive)
+                    .focus_requester(focus.as_requester())
+                    .focusable(),
                 text_style(12.5, FontWeight::MEDIUM, palette.danger_red),
             );
         },
@@ -402,11 +434,7 @@ fn ApiCredentialsForm(
                 );
             }
             if let Some(err) = error_msg.get() {
-                Text(
-                    err,
-                    Modifier::empty(),
-                    text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
-                );
+                FieldError(err, palette);
             }
             let submit_btn = submit.clone();
             PillButtonEnabled(
@@ -519,11 +547,7 @@ fn PasswordForm(
                 palette,
             );
             if let Some(err) = error_msg.get() {
-                Text(
-                    err,
-                    Modifier::empty(),
-                    text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
-                );
+                FieldError(err, palette);
             }
             let submit_btn = submit.clone();
             PillButtonEnabled(
@@ -608,11 +632,7 @@ fn RecoverPasswordForm(
                 palette,
             );
             if let Some(err) = error_msg.get() {
-                Text(
-                    err,
-                    Modifier::empty(),
-                    text_style(12.0, FontWeight::MEDIUM, palette.danger_red),
-                );
+                FieldError(err, palette);
             }
             let submit_btn = submit.clone();
             PillButtonEnabled(

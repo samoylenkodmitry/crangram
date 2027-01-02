@@ -88,7 +88,7 @@ pub(crate) fn PhoneForm(
                 );
             }
             if let Some(message) = error_msg.get() {
-                Note(message, palette.danger_red);
+                crate::auth_view::FieldError(message, palette);
             }
             if busy {
                 let progress = if waiting {

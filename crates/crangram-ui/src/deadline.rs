@@ -6,11 +6,15 @@ use cranpose::prelude::{composable, key};
 // Recalculate the interval on lifecycle restart. An extension cancels the old deadline.
 #[composable]
 pub(crate) fn rememberBeforeDeadline(deadline: Option<i64>) -> bool {
-    use cranpose_coroflow::FlowCollect;
     let Some(seconds) = deadline.and_then(|time| u64::try_from(time).ok()) else {
         return false;
     };
-    let end = seconds.saturating_mul(1000);
+    rememberBeforeDeadlineMs(seconds.saturating_mul(1000))
+}
+
+#[composable]
+pub(crate) fn rememberBeforeDeadlineMs(end: u64) -> bool {
+    use cranpose_coroflow::FlowCollect;
     key(end, move || {
         coroflow::flow(async move |emitter| {
             let remaining = end.saturating_sub(cranpose_services::unix_time_ms());

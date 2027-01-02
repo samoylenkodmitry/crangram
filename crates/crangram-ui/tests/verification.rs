@@ -116,3 +116,52 @@ fn existing_login_email_uses_the_mask_and_has_no_setup_action() {
     submit(&mut robot, "54321");
     assert!(matches!(calls.borrow().as_slice(),[ClientCommand::SubmitCode{code}] if code=="54321"));
 }
+
+#[test]
+fn an_email_reset_waits_for_the_deadline_and_an_explicit_confirmation() {
+    use crangram_client::LoginEmailReset;
+    let offer = |reset| CodeDelivery::EmailWithReset {
+        pattern: "m***@example.invalid".into(),
+        length: 5,
+        reset,
+    };
+    let now = cranpose_services::unix_time_ms();
+    let (mut robot, calls) = prompt(offer(LoginEmailReset::PendingUntil(now + 60_000)), None);
+    robot
+        .find_by_tag("login-email-reset-deadline")
+        .assert_exists();
+    assert!(!robot.find_by_tag("login-email-reset").exists());
+    assert!(calls.borrow().is_empty());
+    drop(robot);
+
+    let reset = LoginEmailReset::AvailableAt(now);
+    let (mut robot, calls) = prompt(offer(reset), None);
+    assert!(robot.find_by_tag("login-email-reset").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("login-email-reset-cancel").click());
+    robot.wait_for_motion();
+    assert!(calls.borrow().is_empty());
+    assert!(robot.find_by_tag("login-email-reset").click());
+    robot.wait_for_motion();
+    assert!(robot.find_by_tag("login-email-reset-confirm").click());
+    robot.wait_for_idle();
+    assert!(
+        matches!(calls.borrow().as_slice(), [ClientCommand::ResetLoginEmail { revision: 0, reset: selected }] if *selected == reset)
+    );
+}
+
+#[test]
+fn verification_checks_the_server_length_before_dispatch() {
+    let (mut robot, calls) = prompt(CodeDelivery::Sms(6), None);
+    submit(&mut robot, "12-345");
+    robot.find_by_tag("auth-field-error").assert_exists();
+    assert!(calls.borrow().is_empty());
+    assert!(robot.shell_mut().on_paste("6"));
+    robot.wait_for_motion();
+    assert!(!robot.find_by_tag("auth-field-error").exists());
+    assert!(robot.find_by_tag("verification-submit").click());
+    robot.wait_for_idle();
+    assert!(
+        matches!(calls.borrow().as_slice(),[ClientCommand::SubmitCode{code}] if code=="123456")
+    );
+}
