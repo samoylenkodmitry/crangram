@@ -29,7 +29,9 @@ pub(super) fn UnconfirmedMessage(
         .collectAsStateWithLifecycle()
         .get()
         .can_submit_message();
-    let writable = state.active_chat == Some(chat) && state.dialog.is_none_or(|d| d.can_post);
+    let writable = state.active_chat == Some(chat)
+        && state.messages.forum_manage.posting_restriction.is_none()
+        && state.dialog.is_none_or(|d| d.can_post);
     let paused = delivery == DeliveryState::UploadPaused;
     let missing = local_document == Some(LocalDocument::Missing);
     let confirmation = rememberMutableStateOf(|| false);

@@ -27,7 +27,14 @@ pub(super) fn snapshot(c: &TelegramClient) -> Option<Arc<ShareForum>> {
     let topics = list
         .into_iter()
         .flat_map(|list| list.rows())
-        .filter(|row| !row.closed)
+        .filter(|row| {
+            DraftTarget {
+                chat,
+                topic_id: Some(row.id),
+            }
+            .topic_restriction(c)
+            .is_none()
+        })
         .map(|row| ShareTopic {
             id: row.id,
             title: row.title.clone(),
@@ -44,6 +51,7 @@ pub(super) fn accepts(c: &TelegramClient, target: DraftTarget) -> bool {
     let key = target.chat.stable_key();
     let saved = matches!(target.chat, ChatId::User(id) if c.session.user_id == Some(id));
     if !target.valid()
+        || target.topic_restriction(c).is_some()
         || (!saved
             && !c
                 .dialogs
@@ -58,6 +66,6 @@ pub(super) fn accepts(c: &TelegramClient, target: DraftTarget) -> bool {
     c.forum_topics.get(&key).is_some_and(|list| {
         list.rows()
             .iter()
-            .any(|topic| Some(topic.id) == target.topic_id && !topic.closed)
+            .any(|topic| Some(topic.id) == target.topic_id)
     })
 }

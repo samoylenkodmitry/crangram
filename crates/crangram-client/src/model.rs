@@ -2297,7 +2297,7 @@ pub enum TopicAction {
     UseGroupSettings,
 }
 
-/// A visible, open topic offered to the sender of a native share.
+/// A visible topic where the current sender may post a native share.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ShareTopic {
     /// Server topic root, including General when visible.

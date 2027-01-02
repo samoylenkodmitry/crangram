@@ -55,6 +55,13 @@ pub(super) struct PendingOutgoing {
 }
 
 impl PendingOutgoing {
+    fn target(&self) -> DraftTarget {
+        DraftTarget {
+            chat: self.chat,
+            topic_id: self.topic_id,
+        }
+    }
+
     pub(super) fn alert(&self) -> Option<crate::NotificationLink> {
         match self.retry()? {
             Submission::Text(_, _, _, link) => *link,
@@ -163,8 +170,48 @@ impl PendingOutgoing {
     }
 }
 
+fn blocked_upload(c: &mut TelegramClient, chat: ChatId, id: i64) -> bool {
+    let Some(pending) = c.pending_random_ids.get(&id).filter(|p| p.chat == chat) else {
+        return false;
+    };
+    let Some(reason) = pending.target().topic_restriction(c) else {
+        return false;
+    };
+    if pending.is_scheduled_upload() {
+        scheduled_upload::pause(c, id, reason.into());
+        return true;
+    }
+    match pending.state {
+        OutgoingState::Uploading {
+            checkpoint: Some(file),
+            ..
+        } => {
+            // The last saved file position can resume after a reopen. No send RPC ran.
+            if let Some(pending) = c.pending_random_ids.get_mut(&id) {
+                pending.state =
+                    OutgoingState::Submitted(Box::new(Submission::RestoredDocument(file)));
+            }
+            if let Some(row) = c
+                .messages
+                .get_mut(&chat.stable_key())
+                .and_then(|rows| rows.iter_mut().find(|m| m.id == id && m.outgoing))
+            {
+                row.delivery = DeliveryState::UploadPaused;
+            }
+        }
+        OutgoingState::Uploading { .. } => super::transfers::mark_upload_failed(c, chat, id),
+        OutgoingState::Submitted(_) => missing_receipt(c, id),
+    }
+    c.status_banner = Some(reason.into());
+    c.mark_dirty_slices(DirtySlices::BANNER.union(DirtySlices::MESSAGES));
+    true
+}
+
 pub(super) fn submit_upload(c: &mut TelegramClient, chat: ChatId, mut request: SendMedia) {
     let random_id = request.random_id;
+    if blocked_upload(c, chat, random_id) {
+        return;
+    }
     // The catalog or entitlement may have changed during a multipart upload.
     if let Err(reason) = quote::validate_media(c, chat, &request) {
         super::transfers::mark_upload_failed(c, chat, random_id);
@@ -357,7 +404,11 @@ pub(super) fn recover(
         return;
     }
     if action == MessageRecovery::Retry
-        && let Some(reason) = super::slow_mode::restriction(c, chat)
+        && let Some(reason) = pending
+            .target()
+            .topic_restriction(c)
+            .map(str::to_owned)
+            .or_else(|| super::slow_mode::restriction(c, chat))
     {
         c.status_banner = Some(reason);
         c.mark_dirty_slices(crate::DirtySlices::BANNER);

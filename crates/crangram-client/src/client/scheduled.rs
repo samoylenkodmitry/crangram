@@ -63,6 +63,9 @@ pub(super) fn send_attachment(
     mut request: messages::SendMedia,
     delivery: crate::SendDeliveryMode,
 ) -> Result<(), String> {
+    if let Some(reason) = target.topic_restriction(c) {
+        return Err(reason.into());
+    }
     // Uploading a large file can outlast its delivery time or a presence permission.
     let date = validate_single(c, target.chat, delivery)?;
     request.schedule_date = Some(date.wire_date());
@@ -344,6 +347,17 @@ pub(super) fn dispatch(c: &mut TelegramClient, chat: ChatId, action: ScheduledAc
         c.mark_dirty_slices(DirtySlices::BANNER);
         return;
     };
+    if matches!(&action, ScheduledAction::SendNow(_))
+        && let Some(reason) = (DraftTarget {
+            chat,
+            topic_id: row.context.topic_id,
+        })
+        .topic_restriction(c)
+    {
+        c.status_banner = Some(reason.into());
+        c.mark_dirty_slices(DirtySlices::BANNER);
+        return;
+    }
     let id = row.id;
     let updating = OutboxStatus::Updating(id);
     match action {

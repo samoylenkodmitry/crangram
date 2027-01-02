@@ -838,3 +838,22 @@ fn both_forum_strips_open_the_last_loaded_topic_and_return_to_the_list() {
         assert!(view.shows_topics());
     }
 }
+
+#[test]
+fn closing_the_visible_topic_keeps_history_and_offers_the_topic_list() {
+    let mut initial = forum();
+    initial.active_forum_topic_id = Some(42);
+    let mut screen = open(initial);
+    let mut closed = screen.server.value();
+    closed.forum_topics[1].closed = true;
+    closed.forum_manage.posting_restriction = Some("This topic is closed.");
+    screen.server.set(closed);
+    screen.robot.wait_for_motion();
+    screen
+        .robot
+        .find_by_tag("forum-posting-restriction")
+        .assert_exists();
+    screen.robot.find_by_text(SENT).assert_exists();
+    screen.tap("forum-choose-topic");
+    assert!(screen.shows_topics());
+}

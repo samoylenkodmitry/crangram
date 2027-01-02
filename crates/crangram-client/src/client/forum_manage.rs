@@ -530,6 +530,9 @@ pub(crate) fn snapshot_for_active(c: &TelegramClient) -> ForumManageState {
     ForumManageState {
         busy: c.forum_manage.busy,
         general_hidden,
+        posting_restriction: c
+            .active_chat
+            .and_then(|chat| super::DraftTarget::active(c, chat).topic_restriction(c)),
         status_message: c.forum_manage.status_message.clone(),
         error: c.forum_manage.error.clone(),
     }
@@ -543,8 +546,11 @@ fn apply_local_topic_edit(
     closed: Option<TopicClosedState>,
     hidden: Option<GeneralTopicVisibility>,
 ) {
-    if let Some(list) = c.forum_topics.get_mut(&chat.stable_key()) {
-        list.apply_edit(topic_id, title, closed, hidden);
+    if closed.is_some() || hidden.is_some() || c.forum_topics.contains_key(&chat.stable_key()) {
+        c.forum_topics
+            .entry(chat.stable_key())
+            .or_default()
+            .apply_edit(topic_id, title, closed, hidden);
     }
     if hidden == Some(GeneralTopicVisibility::Hide)
         && topic_id == TopicHistory::GENERAL

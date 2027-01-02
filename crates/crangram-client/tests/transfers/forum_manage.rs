@@ -575,3 +575,157 @@ fn unfinished_topic_deletion_and_partial_topic_list_reorder_are_guarded() {
             .is_none()
     );
 }
+
+fn topic_access_update(id: i32, closed: bool) -> Vec<u8> {
+    types::UpdateShort {
+        update: enums::Update::EditForumTopic(Box::new(types::UpdateEditForumTopic {
+            peer: enums::Peer::Channel(types::PeerChannel { channel_id: FORUM }),
+            topic_id: id,
+            title: None,
+            icon_emoji_id: None,
+            closed: Some(closed),
+            hidden: None,
+        })),
+        date: 1_700_000_200,
+    }
+    .to_bytes()
+}
+
+#[test]
+fn a_live_close_during_an_upload_protects_the_destination_until_reopen() {
+    use crangram_client::{
+        DeliveryState, MessageRecovery,
+        client::{DispatchFeedback, DraftTarget},
+    };
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let deliveries = Arc::clone(&sent);
+    let mut first = true;
+    let mut app = SignedIn::new(move |query| {
+        if let Ok(req) = functions::messages::GetDialogs::from_bytes(query)
+            && req.folder_id != Some(1)
+        {
+            let mut data = forum_dialogs();
+            if let enums::Dialog::Dialog(d) = &mut data.dialogs[0] {
+                d.folder_id = None;
+            }
+            return Reply::Result(data.to_bytes());
+        }
+        if functions::messages::GetForumTopics::from_bytes(query).is_ok() {
+            let mut rows = vec![
+                topic_with_flags(GENERAL, "General", 70, false, false, true),
+                topic_with_flags(42, "Team", 90, false, false, false),
+                topic_with_flags(55, "My topic", 91, false, true, false),
+                topic_with_flags(66, "Other", 92, false, true, false),
+                topic_with_flags(77, "Created here", 93, false, true, false),
+            ];
+            for row in &mut rows {
+                if let enums::ForumTopic::ForumTopic(t) = row {
+                    let user_id = if t.id == 77 {
+                        super::support::ACCOUNT
+                    } else {
+                        77
+                    };
+                    t.from_id = enums::Peer::User(types::PeerUser { user_id });
+                    t.my = t.id == 55;
+                }
+            }
+            return Reply::Result(page(5, rows).to_bytes());
+        }
+        if functions::upload::SaveFilePart::from_bytes(query).is_ok() {
+            if std::mem::take(&mut first) {
+                return Reply::UpdateAndResult(topic_access_update(42, true), true.to_bytes());
+            }
+            return Reply::Result(true.to_bytes());
+        }
+        if let Ok(req) = functions::messages::SendMedia::from_bytes(query) {
+            let Some(enums::InputReplyTo::Message(header)) = req.reply_to else {
+                panic!("missing topic")
+            };
+            lock(&deliveries).push(header.reply_to_msg_id);
+            return Reply::Result(empty_updates());
+        }
+        Reply::Silence
+    });
+    app.client.dispatch(ClientCommand::OpenChat(Some(CHAT)));
+    assert!(app.tick_until(|c| c.snapshot_ref().forum_manage.general_hidden));
+    assert!(
+        app.client
+            .snapshot_ref()
+            .forum_manage
+            .posting_restriction
+            .is_some()
+    );
+    app.client.dispatch(ClientCommand::SelectForumTopic {
+        chat: CHAT,
+        topic_id: Some(42),
+    });
+    app.client
+        .dispatch(ClientCommand::ReviewShareForum(Some(CHAT)));
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .share_forum
+            .as_ref()
+            .is_some_and(|f| f.paging == crangram_client::ForumPaging::Complete)
+    }));
+    let available = |app: &SignedIn| {
+        app.client
+            .snapshot_ref()
+            .share_forum
+            .as_ref()
+            .expect("picker")
+            .topics
+            .iter()
+            .map(|t| t.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(available(&app), [42, 55, 77]);
+    let target = DraftTarget {
+        chat: CHAT,
+        topic_id: Some(42),
+    };
+    assert_eq!(
+        app.client
+            .dispatch_with_feedback(ClientCommand::SendSharedAttachment {
+                target,
+                file_name: "notes.bin".into(),
+                mime_type: "application/octet-stream".into(),
+                bytes: vec![1, 2, 3],
+            }),
+        DispatchFeedback::Handled
+    );
+    assert!(app.tick_until(|c| {
+        c.snapshot_ref()
+            .active_messages
+            .iter()
+            .any(|m| m.delivery == DeliveryState::UploadPaused)
+    }));
+    let random_id = app
+        .client
+        .snapshot_ref()
+        .active_messages
+        .iter()
+        .find(|m| m.delivery == DeliveryState::UploadPaused)
+        .expect("paused")
+        .id;
+    assert_eq!(available(&app), [55, 77]);
+    assert_eq!(
+        app.client
+            .dispatch_with_feedback(ClientCommand::SendSharedText {
+                target,
+                text: "Review".into()
+            }),
+        DispatchFeedback::KeepDraft
+    );
+    let retry = || ClientCommand::RecoverMessage {
+        chat: CHAT,
+        random_id,
+        action: MessageRecovery::Retry,
+    };
+    app.client.dispatch(retry());
+    app.client.tick();
+    assert!(lock(&sent).is_empty());
+    app.deliver(topic_access_update(42, false));
+    assert_eq!(available(&app), [42, 55, 77]);
+    app.client.dispatch(retry());
+    assert!(app.tick_until(|_| lock(&sent).as_slice() == [42]));
+}

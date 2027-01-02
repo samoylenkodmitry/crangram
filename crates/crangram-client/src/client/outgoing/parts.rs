@@ -154,15 +154,21 @@ pub(in crate::client) fn part_saved(
     ack: UploadAck,
 ) {
     // A delayed delivery update or dismissal may already have removed this send.
-    let Some(Submission::Upload(request, Some(source))) = c
+    let Some(pending) = c
         .pending_random_ids
         .get(&random_id)
         .filter(|p| p.chat == chat)
-        .and_then(super::PendingOutgoing::retry)
     else {
         return;
     };
+    let Some(Submission::Upload(request, Some(source))) = pending.retry() else {
+        return;
+    };
     if source.attempt.is_none() {
+        return;
+    }
+    if let Some(reason) = pending.target().topic_restriction(c) {
+        interrupted(c, random_id, reason.into());
         return;
     }
     if ack == UploadAck::Rejected

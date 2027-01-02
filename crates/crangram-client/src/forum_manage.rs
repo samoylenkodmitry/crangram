@@ -88,6 +88,8 @@ pub struct ForumManageState {
     pub busy: bool,
     /// Whether the active forum's General topic (`id == 1`) is currently hidden.
     pub general_hidden: bool,
+    /// Why the current destination cannot accept a new message.
+    pub posting_restriction: Option<&'static str>,
     /// Transient confirmation banner for the most recent topic mutation.
     pub status_message: Option<String>,
     /// Inline error from the most recent topic mutation failure.

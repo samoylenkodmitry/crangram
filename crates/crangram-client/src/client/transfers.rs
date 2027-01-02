@@ -180,6 +180,9 @@ impl UploadChoice {
         c: &TelegramClient,
         target: super::DraftTarget,
     ) -> Result<UploadReplyOptions, &'static str> {
+        if let Some(reason) = target.topic_restriction(c) {
+            return Err(reason);
+        }
         match self {
             Self::Local(options) => {
                 if let Some(reply) = &options.reply
@@ -231,6 +234,13 @@ pub(super) enum UploadVisibility {
 }
 
 impl UploadReplyOptions {
+    fn target(&self, c: &TelegramClient, chat: ChatId) -> super::DraftTarget {
+        match self.origin {
+            MessageOrigin::Direct(topic_id) => super::DraftTarget { chat, topic_id },
+            _ => super::DraftTarget::active(c, chat),
+        }
+    }
+
     // Scheduled queue IDs and live history IDs belong to separate namespaces.
     pub(super) fn stage(
         &self,
@@ -238,6 +248,12 @@ impl UploadReplyOptions {
         chat: ChatId,
         random_id: i64,
     ) -> Option<UploadVisibility> {
+        let target = self.target(c, chat);
+        if let Some(reason) = target.topic_restriction(c) {
+            c.status_banner = Some(reason.into());
+            c.mark_dirty_slices(DirtySlices::BANNER);
+            return None;
+        }
         if self.delivery.schedule_date().is_none() {
             return (!super::slow_mode::reject(c, chat)).then_some(UploadVisibility::Live);
         }
@@ -246,7 +262,6 @@ impl UploadReplyOptions {
             c.mark_dirty_slices(DirtySlices::BANNER);
             return None;
         }
-        let target = super::DraftTarget::active(c, chat);
         c.pending_random_ids
             .insert(random_id, self.pending(c, target, None));
         Some(UploadVisibility::Scheduled)
@@ -730,13 +745,7 @@ pub(super) fn push_optimistic_media(
         }
         other => {
             // A shared file can belong to a different topic than the visible composer.
-            let target = match reply.origin {
-                MessageOrigin::Direct(topic_id) => super::DraftTarget {
-                    chat: other,
-                    topic_id,
-                },
-                _ => super::DraftTarget::active(c, other),
-            };
+            let target = reply.target(c, other);
             let pending = reply.pending(c, target, cached);
             if reply.delivery.schedule_date().is_some() {
                 c.pending_random_ids
