@@ -32,6 +32,16 @@ impl RpcErrorInfo {
         suffix.parse::<u32>().ok()
     }
 
+    /// A personal send delay for the target group. This is independent of account flood limits.
+    #[must_use]
+    pub fn slow_mode_wait_secs(&self) -> Option<u32> {
+        self.message
+            .strip_prefix("SLOWMODE_WAIT_")?
+            .parse::<u32>()
+            .ok()
+            .filter(|&n| n > 0)
+    }
+
     /// Extracts the target data center from `*_MIGRATE_<N>` redirection errors.
     #[must_use]
     pub fn migrate_dc(&self) -> Option<DcId> {

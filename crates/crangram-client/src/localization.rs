@@ -217,6 +217,13 @@ impl LocalizationState {
     pub fn format_time_of_day(&self, unix_secs: i64) -> String {
         format_localized_time(unix_secs, self.clock_format)
     }
+
+    /// Formats a Unix deadline in the device time zone. Round up to the first permitted second.
+    #[must_use]
+    pub fn format_local_deadline(&self, unix_ms: u64) -> String {
+        let local = cranpose_services::utc_to_local_secs(unix_ms.div_ceil(1000) as i64);
+        clock_label(local, self.clock_format, true)
+    }
 }
 
 /// Evaluates CLDR cardinal plural category for `count` under `plural_code`.
@@ -419,20 +426,34 @@ pub fn format_localized_date_divider(
 /// Formats a UTC time-of-day string according to `clock_format`.
 #[must_use]
 pub fn format_localized_time(unix_secs: i64, clock_format: ClockFormat) -> String {
+    clock_label(unix_secs, clock_format, false)
+}
+
+fn clock_label(unix_secs: i64, clock_format: ClockFormat, seconds: bool) -> String {
+    use std::fmt::Write;
     let sod = unix_secs.rem_euclid(86_400);
     let hour24 = (sod / 3_600) as u32;
     let minute = ((sod % 3_600) / 60) as u32;
+    let mut label = String::with_capacity(11);
     match clock_format {
-        ClockFormat::Hour24 => format!("{hour24:02}:{minute:02}"),
+        ClockFormat::Hour24 => {
+            let _ = write!(label, "{hour24:02}:{minute:02}");
+        }
         ClockFormat::Hour12 => {
-            let suffix = if hour24 < 12 { "AM" } else { "PM" };
             let hour12 = match hour24 % 12 {
                 0 => 12,
                 h => h,
             };
-            format!("{hour12}:{minute:02} {suffix}")
+            let _ = write!(label, "{hour12}:{minute:02}");
         }
     }
+    if seconds {
+        let _ = write!(label, ":{:02}", sod % 60);
+    }
+    if clock_format == ClockFormat::Hour12 {
+        label.push_str(if hour24 < 12 { " AM" } else { " PM" });
+    }
+    label
 }
 
 /// Built-in starter language catalog available offline before `langpack.getLanguages` loads.

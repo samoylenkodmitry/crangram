@@ -330,6 +330,10 @@ pub(super) fn prepare(
 }
 
 fn submit(c: &mut TelegramClient, request: &impl crangram_tl::TlFunction, delivery: Delivery) {
+    if let Some(reason) = super::slow_mode::restriction(c, delivery.destination) {
+        record_outcome(c, delivery, TargetOutcome::Failed(Some(&reason)));
+        return;
+    }
     match super::request_id(&mut c.link, request) {
         Ok(id) => {
             c.pending_rpcs
@@ -358,7 +362,11 @@ pub(super) fn on_result(c: &mut TelegramClient, delivery: Delivery, body: &[u8],
 }
 
 pub(super) fn on_error(c: &mut TelegramClient, delivery: Delivery, error: &RpcErrorInfo) {
-    if delivery.charge.is_some() {
+    super::slow_mode::rejected(c, delivery.destination, error);
+    if delivery.charge.is_some()
+        || error.slow_mode_wait_secs().is_some()
+        || error.message == "SLOWMODE_MULTI_MSGS_DISABLED"
+    {
         let (changed, reason) = super::contact_policy::send_error(error);
         if changed {
             super::contact_policy::recheck_price(c, delivery.destination);

@@ -66,7 +66,9 @@ pub(super) fn handle_send_text(
     delivery_mode: SendDeliveryMode,
     preview: crate::LinkPreview,
 ) -> DispatchFeedback {
-    if super::contact_policy::reject(c, chat) {
+    if super::contact_policy::reject(c, chat)
+        || (delivery_mode.schedule_date().is_none() && super::slow_mode::reject(c, chat))
+    {
         return DispatchFeedback::KeepDraft;
     }
     let trimmed_start = text.trim_start();

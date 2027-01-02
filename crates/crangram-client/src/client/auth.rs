@@ -421,6 +421,7 @@ pub(crate) fn reset_in_memory_session_state(c: &mut TelegramClient) {
     c.active_topic = None;
     c.channel_pts.clear();
     c.hidden_through.clear();
+    c.slow_mode = Default::default();
     c.interrupted_edits.clear();
     c.schedule_offsets = Default::default();
     c.scheduled_edits.clear();

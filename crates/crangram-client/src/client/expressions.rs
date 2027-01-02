@@ -205,7 +205,7 @@ pub(crate) fn handle_send_existing_document_with_reply(
     file_reference: Vec<u8>,
     reply_to: Option<enums::InputReplyTo>,
 ) {
-    if chat.is_secret() || !c.link.is_ready() {
+    if chat.is_secret() || !c.link.is_ready() || super::slow_mode::reject(c, chat) {
         return;
     }
     let media = existing_document(doc_id, access_hash, file_reference, false);
